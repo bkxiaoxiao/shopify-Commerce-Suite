@@ -6,8 +6,8 @@ import {createStore} from '../server/store.js';
 import {ShopifyService} from '../server/shopify.js';
 import {seal,unseal} from '../server/security.js';
 
-async function fixture(t,fetcher){
-  const config=loadConfig({APP_MODE:'demo',APP_URL:'http://localhost:8080',STORES_JSON:JSON.stringify([{id:'uk',name:'Fixture',domain:'fixture.myshopify.com',country:'GB',currency:'GBP'}]),SHOPIFY_API_KEY:'fixture-key',SHOPIFY_API_SECRET:randomBytes(32).toString('base64url'),SHOPIFY_STOREFRONT_ACCESS_TOKEN:randomBytes(32).toString('base64url')});
+async function fixture(t,fetcher,overrides={}){
+  const config=loadConfig({APP_MODE:'demo',APP_URL:'http://localhost:8080',STORES_JSON:JSON.stringify([{id:'uk',name:'Fixture',domain:'fixture.myshopify.com',country:'GB',currency:'GBP'}]),SHOPIFY_API_KEY:'fixture-key',SHOPIFY_API_SECRET:randomBytes(32).toString('base64url'),SHOPIFY_STOREFRONT_ACCESS_TOKEN:randomBytes(32).toString('base64url'),...overrides});
   const store=await createStore(config);await store.init({skipLock:true});t.after(()=>store.close());config.mode='production';
   return {config,store,shopify:new ShopifyService(config,store,fetcher)};
 }
@@ -62,4 +62,89 @@ test('bounded catalog queries preserve durable product-cursor pagination',async 
   assert.equal(await shopify.syncProducts('uk','current-cursor'),0);
   const [job]=await store.list('jobs','uk');assert.equal(job.kind,'sync');assert.equal(job.payload.cursor,'next-product-cursor');
   assert.equal((await store.get('uk','last-sync')).complete,false);assert.equal(calls,1);
+});
+
+test('Shopify auth mode is explicitly configured and defaults to the existing OAuth path',()=>{
+  assert.equal(loadConfig({}).shopifyAuthMode,'oauth');
+  assert.equal(loadConfig({SHOPIFY_AUTH_MODE:'client_credentials'}).shopifyAuthMode,'client_credentials');
+  assert.throws(()=>loadConfig({SHOPIFY_AUTH_MODE:'unsupported'}),/SHOPIFY_AUTH_MODE/);
+});
+
+const clientConfig={SHOPIFY_AUTH_MODE:'client_credentials',SHOPIFY_SCOPES:'read_products,read_inventory'};
+const installationData=(overrides={})=>({data:{shop:{id:'gid://shopify/Shop/1',myshopifyDomain:'fixture.myshopify.com',currencyCode:'GBP'},currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:[{handle:'write_products'},{handle:'read_inventory'}]},...overrides}});
+
+test('client credentials connect verifies the installed shop and scopes before encrypted persistence and sync',async t=>{
+  const accessToken=randomBytes(32).toString('base64url');let calls=0;
+  const {config,store,shopify}=await fixture(t,async(url,options)=>{
+    calls++;assert.equal(new URL(url).hostname,'fixture.myshopify.com');
+    if(new URL(url).pathname==='/admin/oauth/access_token'){
+      assert.equal(options.headers['Content-Type'],'application/x-www-form-urlencoded');
+      const form=new URLSearchParams(options.body);assert.equal(form.get('grant_type'),'client_credentials');
+      assert.equal(form.get('client_id'),'fixture-key');assert.ok(form.get('client_secret')===config.credentialsFor('fixture.myshopify.com').apiSecret);
+      assert.equal(form.has('scope'),false);assert.equal(form.has('expiring'),false);assert.equal(form.has('refresh_token'),false);
+      return Response.json({access_token:accessToken,scope:'write_products,read_inventory',expires_in:86399});
+    }
+    assert.ok(options.headers['X-Shopify-Access-Token']===accessToken);
+    assert.match(JSON.parse(options.body).query,/currentAppInstallation\{id accessScopes\{handle\}\}/);
+    return Response.json(installationData());
+  },clientConfig);
+  const result=await shopify.connectClientCredentials('uk');
+  assert.deepEqual(Object.keys(result).sort(),['connected','jobId']);assert.equal(result.connected,true);assert.equal(calls,2);
+  const row=await store.installation('uk');assert.equal(row.active,true);assert.ok(!row.token_cipher.includes(accessToken));
+  const token=unseal(row.token_cipher,config.encryptionKey);assert.equal(token.strategy,'client_credentials');assert.equal(token.expires_in,86399);assert.equal(token.refresh_token,undefined);assert.equal(token.refreshExpiresAt,undefined);assert.ok(token.expiresAt>Date.now()+86000*1000);
+  const [job]=await store.list('jobs','uk');assert.equal(job.kind,'sync');assert.equal(job.id,result.jobId);assert.deepEqual(job.payload,{resource:'products'});
+  assert.deepEqual(await store.get('uk','commerce-documents-uk'),null);assert.deepEqual(await store.get('uk','commerce-restock-uk'),null);
+});
+
+test('client credentials requires the configured strategy, allowlist and approved scopes',async t=>{
+  let calls=0;
+  const {config,store,shopify}=await fixture(t,async()=>{calls++;return Response.json({access_token:'fixture-access',scope:'read_products',expires_in:86399});},clientConfig);
+  config.shopifyAuthMode='oauth';await assert.rejects(shopify.connectClientCredentials('uk'),{status:412});assert.equal(calls,0);
+  config.shopifyAuthMode='client_credentials';config.allowlist.clear();await assert.rejects(shopify.connectClientCredentials('uk'),{status:403});assert.equal(calls,0);
+  config.allowlist.add('fixture.myshopify.com');await assert.rejects(shopify.connectClientCredentials('uk'),error=>error.status===412&&error.message.includes('read_inventory'));assert.equal(calls,1);
+  assert.equal(await store.installation('uk'),null);assert.deepEqual(await store.list('jobs','uk'),[]);
+  config.mode='demo';await assert.rejects(shopify.connectClientCredentials('uk'),{status:412});assert.equal(calls,1);
+});
+
+test('failed organization grants and incomplete tokens never persist an installation',async t=>{
+  let response=Response.json({error:'shop_not_permitted',error_description:'untrusted upstream detail'}, {status:403});
+  const {store,shopify}=await fixture(t,async()=>response,clientConfig);
+  await assert.rejects(shopify.connectClientCredentials('uk'),error=>error.status===412&&!error.message.includes('untrusted upstream detail'));
+  for(const token of [{scope:'read_products,read_inventory',expires_in:86399},{access_token:'fixture',scope:'read_products,read_inventory',expires_in:0}]){
+    response=Response.json(token);await assert.rejects(shopify.connectClientCredentials('uk'),{status:502});
+  }
+  assert.equal(await store.installation('uk'),null);assert.deepEqual(await store.list('jobs','uk'),[]);
+});
+
+test('client credentials rejects mismatched shop, currency or installation scopes before replacing credentials',async t=>{
+  let verification=installationData();
+  const {store,shopify}=await fixture(t,async(url)=>new URL(url).pathname==='/admin/oauth/access_token'?Response.json({access_token:'fixture-access',scope:'write_products,read_inventory',expires_in:86399}):Response.json(verification),clientConfig);
+  await store.saveInstallation('uk','prior-encrypted-credential','prior-carrier-token');
+  const invalid=[
+    [installationData({shop:{myshopifyDomain:'other.myshopify.com',currencyCode:'GBP'}}),403],
+    [installationData({shop:{myshopifyDomain:'fixture.myshopify.com',currencyCode:'EUR'}}),412],
+    [installationData({currentAppInstallation:null}),412],
+    [installationData({currentAppInstallation:{id:'installation',accessScopes:[{handle:'read_products'}]}}),412],
+  ];
+  for(const [payload,status] of invalid){verification=payload;await assert.rejects(shopify.connectClientCredentials('uk'),{status});assert.equal((await store.installation('uk')).token_cipher,'prior-encrypted-credential');}
+  assert.deepEqual(await store.list('jobs','uk'),[]);
+});
+
+test('expired client credentials tokens regrant once under the installation lock without a refresh token',async t=>{
+  let grants=0;const nextToken=randomBytes(32).toString('base64url');
+  const {config,store,shopify}=await fixture(t,async(_url,options)=>{
+    grants++;const form=new URLSearchParams(options.body);assert.equal(form.get('grant_type'),'client_credentials');assert.equal(form.has('refresh_token'),false);
+    return Response.json({access_token:nextToken,scope:'write_products,read_inventory',expires_in:86399});
+  },clientConfig);
+  await store.saveInstallation('uk',seal({strategy:'client_credentials',access_token:'expired',scope:'write_products,read_inventory',expiresAt:Date.now()-1},config.encryptionKey),'stable-carrier');
+  const tokens=await Promise.all([shopify.accessToken('uk'),shopify.accessToken('uk')]);assert.ok(tokens.every(value=>value===nextToken));assert.equal(grants,1);
+  const row=await store.installation('uk');assert.equal(row.carrier_token,'stable-carrier');assert.equal(unseal(row.token_cipher,config.encryptionKey).strategy,'client_credentials');
+});
+
+test('revoked scopes during client credentials renewal do not overwrite the durable credential',async t=>{
+  const {config,store,shopify}=await fixture(t,async()=>Response.json({access_token:'new-but-insufficient',scope:'read_products',expires_in:86399}),clientConfig);
+  const cipher=seal({strategy:'client_credentials',access_token:'expired',scope:'read_products,read_inventory',expiresAt:Date.now()-1},config.encryptionKey);
+  await store.saveInstallation('uk',cipher);
+  await assert.rejects(shopify.accessToken('uk'),error=>error.status===412&&error.message.includes('read_inventory'));
+  assert.equal((await store.installation('uk')).token_cipher,cipher);
 });

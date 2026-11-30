@@ -5,8 +5,40 @@ import { once } from 'node:events';
 import { createApplication } from '../server/application.js';
 import { loadConfig } from '../server/config.js';
 import { createStore } from '../server/store.js';
+import { bindProductionPage } from '../ui/production.js';
 
 const count = async (store, sql, parameters = []) => Number((await store.pool.query(sql, parameters)).rows[0].count);
+
+test('successful client-credentials connection refreshes the UI without an OAuth redirect', async () => {
+  const previous = new Map(['document', 'location', 'window'].map((key) => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  let connect;
+  let opened = 0;
+  const actions = [];
+  const element = { dataset: { production: 'connect' }, addEventListener: (event, listener) => { if (event === 'click') connect = listener; } };
+  Object.assign(globalThis, {
+    document: { querySelectorAll: () => [element], querySelector: () => null },
+    location: { hash: '#settings', origin: 'https://application.integration.invalid' },
+    window: { open: () => { opened++; } },
+  });
+  try {
+    bindProductionPage({
+      store: 'uk',
+      api: async (path, options) => { assert.equal(path, '/api/stores/uk/connect'); assert.equal(options.method, 'POST'); return { connected: true, jobId: 'sync-client-uk' }; },
+      runtime: { hydrate: async (store) => { assert.equal(store, 'uk'); actions.push('hydrate'); } },
+      navigate: (page) => { assert.equal(page, 'settings'); actions.push('navigate'); },
+      toast: (message) => { assert.match(message, /已连接/); actions.push('toast'); },
+    }, 'settings');
+    assert.equal(typeof connect, 'function');
+    await connect();
+    assert.deepEqual(actions, ['hydrate', 'navigate', 'toast']);
+    assert.equal(opened, 0, 'programmatic connection keeps the current application page open');
+  } finally {
+    for (const [key, descriptor] of previous) {
+      if (descriptor) Object.defineProperty(globalThis, key, descriptor);
+      else delete globalThis[key];
+    }
+  }
+});
 
 test('HTTP application enforces authentication, tenant boundaries and actual persisted workflows', { timeout: 45000 }, async (t) => {
   const apiSecret = randomBytes(32).toString('base64url');
@@ -104,6 +136,41 @@ test('HTTP application enforces authentication, tenant boundaries and actual per
     assert.equal((await request('/api/bootstrap?store=eu', { headers, authenticated: false })).status, 403);
     assert.equal((await request('/api/state/eu/shipping-rules-eu', { method: 'PUT', headers, authenticated: false, body: { value: [], revision: 0 } })).status, 403);
     assert.equal((await request('/api/bootstrap?store=uk', { headers: { Authorization: `Bearer ${jwt(stores[0].domain, 'unapproved-user')}` }, authenticated: false })).status, 403);
+  });
+
+  await t.test('client credentials connect stays authenticated and tenant-scoped without exposing credentials or OAuth handoff', async () => {
+    const previousMode = config.shopifyAuthMode;
+    const previousConnect = shopify.connectClientCredentials;
+    const calls = [];
+    const nonceCount = await count(store, 'SELECT count(*) FROM oauth_nonces');
+    config.shopifyAuthMode = 'client_credentials';
+    shopify.connectClientCredentials = async (id) => {
+      calls.push(id);
+      return { connected: true, jobId: `sync-client-${id}`, access_token: 'test-only-token', refresh_token: 'test-only-refresh' };
+    };
+    try {
+      assert.equal((await request('/api/stores/uk/connect', { method: 'POST', authenticated: false, body: {} })).status, 401);
+      assert.equal((await request('/api/stores/uk/connect', { method: 'POST', origin: 'https://unexpected.invalid', body: {} })).status, 403);
+      assert.equal((await request('/api/stores/eu/connect', { method: 'POST', authenticated: false, headers: { Authorization: `Bearer ${jwt()}` }, body: {} })).status, 403);
+      assert.equal(calls.length, 0, 'rejected requests never ask Shopify for a credential');
+      const response = await request('/api/stores/uk/connect', { method: 'POST', authenticated: false, headers: { Authorization: `Bearer ${jwt()}` }, body: {} });
+      assert.equal(response.status, 200);
+      assert.equal(response.headers.get('set-cookie'), null);
+      const result = await response.json();
+      assert.deepEqual(Object.keys(result).sort(), ['connected', 'jobId']);
+      assert.equal(result.connected, true);
+      assert.equal(result.jobId, 'sync-client-uk');
+      assert.deepEqual(calls, ['uk']);
+      const otherStore = await request('/api/stores/eu/connect', { method: 'POST', body: {} });
+      assert.equal(otherStore.status, 200);
+      assert.equal((await otherStore.json()).jobId, 'sync-client-eu');
+      assert.deepEqual(calls, ['uk', 'eu']);
+      assert.equal(await count(store, 'SELECT count(*) FROM oauth_nonces'), nonceCount, 'programmatic connection does not create an OAuth handoff');
+    } finally {
+      config.shopifyAuthMode = previousMode;
+      if (previousConnect === undefined) delete shopify.connectClientCredentials;
+      else shopify.connectClientCredentials = previousConnect;
+    }
   });
 
   await t.test('OAuth establishes its state cookie only after a single-use top-level handoff', async () => {

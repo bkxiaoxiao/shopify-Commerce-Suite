@@ -6,9 +6,52 @@ export class ShopifyService {
   findShop(domain){return this.config.stores.find(s=>s.domain===domain);}
   credentials(shop){if(this.config.mode==='demo')fail(412,'演示模式不会连接真实 Shopify，请配置正式应用模式');if(!this.config.allowlist.has(shop))fail(403,'Shop not allowed');const c=this.config.credentialsFor(shop);if(!c.apiKey||!c.apiSecret)fail(412,'此店铺尚未配置 Shopify 应用凭据');return c;}
   async begin(storeId){const s=this.config.stores.find(s=>s.id===storeId);if(!s?.domain)fail(412,'请先配置店铺域名');const credential=this.credentials(s.domain),state=randomBytes(32).toString('base64url');await this.store.nonce(createHash('sha256').update(state).digest('hex'),s.id,new Date(Date.now()+600000));const url=new URL(`https://${s.domain}/admin/oauth/authorize`);url.search=new URLSearchParams({client_id:credential.apiKey,scope:this.config.shopifyScopes,redirect_uri:`${this.config.appUrl}/auth/callback`,state,'expiring':'1'}).toString();return {url:url.href,cookie:`cs_oauth=${signToken({state,storeId:s.id},this.config.authSecret,600)}; HttpOnly; SameSite=Lax; Path=/auth; Max-Age=600${this.config.production?'; Secure':''}`};}
-  async tokenRequest(shop,body){const c=this.credentials(shop);const response=await this.fetch(`https://${shop}/admin/oauth/access_token`,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({client_id:c.apiKey,client_secret:c.apiSecret,...body}),signal:AbortSignal.timeout(15000)});if(!response.ok)fail(response.status===401?412:502,'Shopify 授权失败，请重新连接店铺');const token=await response.json();if(!token.access_token||!token.refresh_token||!Number(token.expires_in))fail(502,'Shopify 未返回可续期离线授权，未保存此凭据');return {...token,expiresAt:Date.now()+token.expires_in*1000,refreshExpiresAt:Date.now()+Number(token.refresh_token_expires_in||7776000)*1000};}
+  async tokenRequest(shop,body){
+    const c=this.credentials(shop),clientCredentials=body.grant_type==='client_credentials';
+    // Shopify ignores scopes sent to this grant: only the installation's
+    // approved scopes are carried by the returned token.
+    const payload={client_id:c.apiKey,client_secret:c.apiSecret,...(clientCredentials?{grant_type:'client_credentials'}:body)};
+    const response=await this.fetch(`https://${shop}/admin/oauth/access_token`,{method:'POST',headers:{'Content-Type':clientCredentials?'application/x-www-form-urlencoded':'application/json'},body:clientCredentials?new URLSearchParams(payload).toString():JSON.stringify(payload),signal:AbortSignal.timeout(15000)});
+    if(!response.ok)fail([400,401,403].includes(response.status)?412:502,clientCredentials?'Shopify 组织授权失败，请确认 App 已安装到同一组织的此店铺，再重新连接':'Shopify 授权失败，请重新连接店铺');
+    let token;try{token=await response.json();}catch{fail(502,'Shopify 授权响应格式无效，未保存此凭据');}
+    const seconds=Number(token?.expires_in);
+    if(typeof token?.access_token!=='string'||!token.access_token||!Number.isSafeInteger(seconds)||seconds<=60||!Number.isSafeInteger(Date.now()+seconds*1000))fail(502,'Shopify 未返回有效的限时授权，未保存此凭据');
+    if(clientCredentials)return {access_token:token.access_token,scope:token.scope,expires_in:seconds,expiresAt:Date.now()+seconds*1000,strategy:'client_credentials'};
+    if(typeof token.refresh_token!=='string'||!token.refresh_token)fail(502,'Shopify 未返回可续期离线授权，未保存此凭据');
+    return {...token,expiresAt:Date.now()+seconds*1000,refreshExpiresAt:Date.now()+Number(token.refresh_token_expires_in||7776000)*1000,strategy:'oauth'};
+  }
+  verifyGrantedScopes(value){
+    if(typeof value!=='string')fail(412,'Shopify 未返回已批准权限，未保存授权');
+    const granted=new Set(value.split(',').map(s=>s.trim()).filter(Boolean));
+    const missing=this.config.shopifyScopes.split(',').map(s=>s.trim()).filter(s=>s&&!granted.has(s)&&!(s.startsWith('read_')&&granted.has(`write_${s.slice(5)}`)));
+    if(missing.length)fail(412,`Shopify 安装缺少所需权限：${missing.join(', ')}。请发布并批准相应权限后重试`);
+  }
+  async connectClientCredentials(storeId){
+    if(this.config.shopifyAuthMode!=='client_credentials')fail(412,'当前应用未启用 Shopify 组织授权方式');
+    const s=this.config.stores.find(store=>store.id===storeId);
+    if(!s?.domain)fail(412,'请先配置店铺域名');
+    this.credentials(s.domain);
+    const token=await this.tokenRequest(s.domain,{grant_type:'client_credentials'});
+    this.verifyGrantedScopes(token.scope);
+    // Check the authorized installation before persisting anything. A token
+    // acquired for a different shop must never make this tenant "connected".
+    const response=await this.fetch(`https://${s.domain}/admin/api/${this.config.shopifyApiVersion}/graphql.json`,{method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Access-Token':token.access_token},body:JSON.stringify({query:'query CommerceSuiteInstallation{shop{id myshopifyDomain currencyCode} currentAppInstallation{id accessScopes{handle}}}'}),signal:AbortSignal.timeout(20000)});
+    if(!response.ok)fail([401,403].includes(response.status)?412:502,'无法验证 Shopify 店铺安装授权，未保存此凭据');
+    let result;try{result=await response.json();}catch{fail(502,'Shopify 安装验证响应格式无效，未保存此凭据');}
+    const installation=result?.data?.currentAppInstallation,shop=result?.data?.shop;
+    if(result.errors?.length||!installation?.id||!shop?.myshopifyDomain)fail(412,'Shopify App 安装状态尚未验证，未保存此凭据');
+    if(shop.myshopifyDomain.toLowerCase()!==s.domain)fail(403,'Shopify 授权店铺与当前店铺不一致');
+    if(shop.currencyCode!==s.currency)fail(412,'Shopify 店铺币种与当前配置不一致，请核对后重试');
+    if(!Array.isArray(installation.accessScopes)||installation.accessScopes.some(scope=>typeof scope?.handle!=='string'))fail(412,'无法验证 Shopify 安装权限，未保存此凭据');
+    this.verifyGrantedScopes(installation.accessScopes.map(scope=>scope.handle).join(','));
+    const prior=await this.store.installation(storeId);
+    await this.store.saveInstallation(storeId,seal(token,this.config.encryptionKey),prior?.carrier_token||randomBytes(32).toString('base64url'));
+    await this.store.audit(storeId,'shopify.connected',{strategy:'client_credentials'});
+    const jobId=await this.store.enqueue(storeId,'sync',{resource:'products'},`initial-sync:${storeId}:${Date.now()}`);
+    return {connected:true,jobId};
+  }
   async callback(req,url){const shop=url.searchParams.get('shop'),s=this.findShop(shop);if(!s)fail(403,'Shop not allowed');const credential=this.credentials(shop);if(!verifyOAuthHmac(url.searchParams,credential.apiSecret))fail(401,'OAuth signature invalid');const timestamp=Number(url.searchParams.get('timestamp'));if(!timestamp||Math.abs(Date.now()/1000-timestamp)>600)fail(401,'OAuth callback expired');const cookie=verifyToken(cookies(req).cs_oauth,this.config.authSecret),state=url.searchParams.get('state');if(cookie.storeId!==s.id||!safeEqual(cookie.state,state)||!await this.store.consumeNonce(createHash('sha256').update(state).digest('hex'),s.id))fail(401,'OAuth state invalid');const code=url.searchParams.get('code');if(!code)fail(400,'Missing authorization code');const token=await this.tokenRequest(shop,{code,expiring:1});const prior=await this.store.installation(s.id);await this.store.saveInstallation(s.id,seal(token,this.config.encryptionKey),prior?.carrier_token||randomBytes(32).toString('base64url'));await this.store.audit(s.id,'shopify.connected');await this.store.enqueue(s.id,'sync',{resource:'products'},`initial-sync:${s.id}:${Date.now()}`);return s;}
-  async accessToken(storeId){if(this.config.mode==='demo')fail(412,'演示模式不会调用真实 Shopify');const s=this.config.stores.find(s=>s.id===storeId);if(!s)fail(404,'Store not found');return this.store.transaction(async client=>{const row=(await client.query('SELECT * FROM installations WHERE shop_id=$1 FOR UPDATE',[storeId])).rows[0];if(!row?.active||!row.token_cipher)fail(412,'请先完成 Shopify 店铺授权');const token=unseal(row.token_cipher,this.config.encryptionKey);if(token.expiresAt>Date.now()+60000)return token.access_token;if(token.refreshExpiresAt<Date.now())fail(412,'Shopify 授权已到期，请重新连接');const refreshed=await this.tokenRequest(s.domain,{grant_type:'refresh_token',refresh_token:token.refresh_token});await client.query('UPDATE installations SET token_cipher=$2,updated_at=now() WHERE shop_id=$1',[storeId,seal(refreshed,this.config.encryptionKey)]);return refreshed.access_token;});}
+  async accessToken(storeId){if(this.config.mode==='demo')fail(412,'演示模式不会调用真实 Shopify');const s=this.config.stores.find(s=>s.id===storeId);if(!s)fail(404,'Store not found');return this.store.transaction(async client=>{const row=(await client.query('SELECT * FROM installations WHERE shop_id=$1 FOR UPDATE',[storeId])).rows[0];if(!row?.active||!row.token_cipher)fail(412,'请先完成 Shopify 店铺授权');const token=unseal(row.token_cipher,this.config.encryptionKey);if(token.expiresAt>Date.now()+60000)return token.access_token;let refreshed;if(token.strategy==='client_credentials'){refreshed=await this.tokenRequest(s.domain,{grant_type:'client_credentials'});this.verifyGrantedScopes(refreshed.scope);}else{if(!token.refresh_token||token.refreshExpiresAt<Date.now())fail(412,'Shopify 授权已到期，请重新连接');refreshed=await this.tokenRequest(s.domain,{grant_type:'refresh_token',refresh_token:token.refresh_token});}await client.query('UPDATE installations SET token_cipher=$2,updated_at=now() WHERE shop_id=$1',[storeId,seal(refreshed,this.config.encryptionKey)]);return refreshed.access_token;});}
   async graphql(storeId,query,variables={}){const s=this.config.stores.find(x=>x.id===storeId);const token=await this.accessToken(storeId);for(let attempt=0;attempt<3;attempt++){const response=await this.fetch(`https://${s.domain}/admin/api/${this.config.shopifyApiVersion}/graphql.json`,{method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Access-Token':token},body:JSON.stringify({query,variables}),signal:AbortSignal.timeout(20000)});if(response.status===429&&attempt<2){await new Promise(r=>setTimeout(r,Math.min(5000,1000*Number(response.headers.get('retry-after')||1))));continue;}if(!response.ok)fail(response.status===401?412:502,'Shopify API 请求失败');const payload=await response.json();if(payload.errors?.length)fail(502,`Shopify API: ${String(payload.errors[0].message).slice(0,180)}`);const mutation=Object.values(payload.data||{}).find(v=>v?.userErrors?.length);if(mutation)fail(422,mutation.userErrors.map(x=>x.message).join('; ').slice(0,200));return payload.data;}fail(503,'Shopify 暂时限流');}
   async registerCarrier(storeId){
     const s=this.config.stores.find(x=>x.id===storeId),installation=await this.store.installation(storeId);

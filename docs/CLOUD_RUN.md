@@ -70,6 +70,7 @@ bash deploy/deploy.sh --dry-run
 | `ENCRYPTION_KEY` | Secret；32 字节随机数据的 Base64 编码，用于授权令牌加密 |
 | `APP_URL` | 非 Secret；最终 HTTPS origin |
 | `SHOPIFY_API_KEY` | 非 Secret；对应自用 App 的 client ID |
+| `SHOPIFY_AUTH_MODE` | 默认 `oauth`，保留现有授权码路径；同一 Shopify 组织拥有的 App 与店铺可显式设置 `client_credentials` |
 | `SHOPIFY_API_SECRET` | Secret；与 client ID 配套 |
 | `SHOPIFY_SHOP_CREDENTIALS` | 可选 JSON Secret；每个店铺域名对应独立的 `apiKey` / `apiSecret` / 可选 `storefrontToken`；使用此映射时可省略上面的共享 client ID/secret |
 | `SHOPIFY_SHOPS_ALLOWLIST` | 非 Secret；逗号分隔的准确 `*.myshopify.com` 店铺域名，不能使用任意店铺通配符 |
@@ -79,9 +80,13 @@ bash deploy/deploy.sh --dry-run
 | `ADMIN_PASSWORD` | 可选 Secret；至少 16 字符；预览登录只提交 password 字段，无用户名；不替代 Shopify 安装授权 |
 | `MAIL_FROM` / `RESEND_API_KEY` | 可选；发件身份与提供方密钥，开启真实邮件前完成域名验证并检查发送配置 |
 | `GCS_BUCKET` | 可选；已存在的私有 bucket 名称，是否存储文件以应用已实现的归档能力为准 |
-
-`SHOPIFY_ADMIN_USER_IDS` 与 `ADMIN_PASSWORD` 至少配置一条登录路线；两者都为空时服务会拒绝生产启动，部署脚本也会拦截。初次安装从管理台“连接 Shopify”开始，后端返回短时、一次性的顶层授权入口，在顶层响应中写入 OAuth state cookie，再跳转 Shopify，避免依赖第三方 iframe 设置 cookie。
 | `DB_AUTO_MIGRATE` | 默认 `true`，启动时幂等建表/迁移；设为 `false` 时由受控流程显式运行 `npm run migrate`，完成后才验收就绪 |
+
+`SHOPIFY_ADMIN_USER_IDS` 与 `ADMIN_PASSWORD` 至少配置一条登录路线；两者都为空时服务会拒绝生产启动，部署脚本也会拦截。采用 `oauth` 时，从管理台“连接 Shopify”开始，后端返回短时、一次性的顶层授权入口，在顶层响应中写入 OAuth state cookie，再跳转 Shopify，避免依赖第三方 iframe 设置 cookie。
+
+选择 `SHOPIFY_AUTH_MODE=client_credentials` 时，先在同一 Dev Dashboard 组织中发布 App 版本、批准权限并将 App 安装到目标店铺，再在应用后台连接。后端直接以 client ID/secret 请求约 24 小时有效的令牌，无 OAuth 跳转；连接前会核对店铺永久域名、币种、实际安装与已批准权限。令牌加密保存，过期前在数据库锁内重新获取，不需要 refresh token。该路径不适用于其他组织的店铺，也不会因为组织授权失败而自动切换为另一条授权路径。[Shopify 官方组织内授权说明](https://shopify.dev/docs/apps/build/authentication-authorization/client-credentials-grant?lang=node)
+
+部署脚本显式传入此模式，未设置时为 `oauth`；现有组织授权服务的部署环境须持续保留 `client_credentials`。App Bridge 员工身份校验独立于后台令牌策略，嵌入式应用仍需正确配置允许员工 ID；管理员密码不会自动放行一个未获准的 Shopify 员工 JWT。
 
 同一后端支持多店，不代表 Shopify 允许普通店铺共用一个 custom-distribution App。按实际店铺组织与套餐创建相应 App 身份，并将凭据按域名放入 `SHOPIFY_SHOP_CREDENTIALS` 的 Secret，禁止把整份映射传给前端。JSON 示例仅示意数据形状，不包含真实值：
 使用逐店凭据时，将 `SHOPIFY_SHOP_CREDENTIALS_SECRET` 指向该 JSON Secret，并清空共享的 `SHOPIFY_API_KEY` 和 `SHOPIFY_API_SECRET_SECRET`，避免无意引用另一套凭据。

@@ -4,6 +4,8 @@ export function loadConfig(env=process.env) {
   const mode=env.APP_MODE||'demo';
   if(!['production','demo'].includes(mode)) throw new Error('APP_MODE must be production or demo');
   const production=mode==='production';
+  const shopifyAuthMode=env.SHOPIFY_AUTH_MODE||'oauth';
+  if(!['oauth','client_credentials'].includes(shopifyAuthMode))throw new Error('SHOPIFY_AUTH_MODE must be oauth or client_credentials');
   const requireValue=(key)=>{if(!env[key])throw new Error(`${key} is required in production`);return env[key];};
   const authSecret=production?requireValue('AUTH_SECRET'):(env.AUTH_SECRET||randomBytes(48).toString('base64url'));
   const encryptionKey=production?requireValue('ENCRYPTION_KEY'):(env.ENCRYPTION_KEY||randomBytes(32).toString('base64'));
@@ -33,7 +35,7 @@ export function loadConfig(env=process.env) {
   const credentials=JSON.parse(env.SHOPIFY_SHOP_CREDENTIALS||'{}');
   const allowlist=new Set((env.SHOPIFY_SHOPS_ALLOWLIST||stores.map(s=>s.domain).filter(Boolean).join(',')).split(',').filter(Boolean));
   for(const s of stores)if(s.domain&&!allowlist.has(s.domain))throw new Error(`Store ${s.id} is outside SHOPIFY_SHOPS_ALLOWLIST`);
-  return {mode,production,port:Number(env.PORT||8080),host:'0.0.0.0',appUrl:parsed.origin,authSecret,encryptionKey,
+  return {mode,production,shopifyAuthMode,port:Number(env.PORT||8080),host:'0.0.0.0',appUrl:parsed.origin,authSecret,encryptionKey,
     databaseUrl:env.DATABASE_URL,dbAutoMigrate:env.DB_AUTO_MIGRATE!=='false',adminPassword:env.ADMIN_PASSWORD,
     taskSecret:env.INTERNAL_TASK_SECRET,mailFrom:env.MAIL_FROM,resendApiKey:env.RESEND_API_KEY,stores,allowlist,
     shopifyApiVersion:env.SHOPIFY_API_VERSION||'2026-10',shopifyScopes:env.SHOPIFY_SCOPES||'read_products,read_inventory,read_locations,read_orders,write_app_proxy,write_shipping,write_discounts',

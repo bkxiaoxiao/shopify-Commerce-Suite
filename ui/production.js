@@ -164,6 +164,10 @@ export function bindProductionPage(ctx, page) {
       if (action === 'sync') { const result = await ctx.api(`${apiRoot(ctx)}/sync`, { method: 'POST', body: {} }); await refresh(ctx); return ctx.toast(`同步任务已创建：${result.jobId}，请刷新查看状态`); }
       if (action === 'connect') {
         const result = await ctx.api(`${apiRoot(ctx)}/connect`, { method: 'POST', body: {} });
+        if (result.connected === true) {
+          await refresh(ctx);
+          return ctx.toast('Shopify 店铺已连接，商品同步任务已创建，请刷新查看状态');
+        }
         const url = new URL(result.url);
         if (url.origin !== location.origin || url.pathname !== '/auth/start') throw new Error('服务器返回了无效的 Shopify 授权启动地址');
         window.open(url.href, '_top');

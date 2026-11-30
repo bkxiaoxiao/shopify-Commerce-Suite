@@ -54,6 +54,7 @@ done
 [[ "$CLOUD_SQL_INSTANCE" =~ ^[a-z][a-z0-9-]+:[a-z]+-[a-z]+[0-9]+:[a-z][a-z0-9-]*$ ]] || fail "CLOUD_SQL_INSTANCE must be PROJECT:REGION:INSTANCE"
 [[ "$APP_URL" =~ ^https://[a-zA-Z0-9][a-zA-Z0-9.-]*(:[0-9]+)?/?$ ]] || fail "APP_URL must be an HTTPS origin without credentials, a path, or a query"
 [[ "${APP_MODE:-production}" == production ]] || fail "this deployment script only deploys APP_MODE=production"
+[[ "${SHOPIFY_AUTH_MODE:-oauth}" == oauth || "${SHOPIFY_AUTH_MODE:-oauth}" == client_credentials ]] || fail "SHOPIFY_AUTH_MODE must be oauth or client_credentials"
 
 IFS=',' read -r -a allowed_shops <<< "$SHOPIFY_SHOPS_ALLOWLIST"
 [[ ${#allowed_shops[@]} -gt 0 ]] || fail "SHOPIFY_SHOPS_ALLOWLIST must not be empty"
@@ -131,6 +132,7 @@ secret_spec="$(IFS=,; printf '%s' "${secret_bindings[*]}")"
 
 [[ "${DB_AUTO_MIGRATE:-true}" == true || "${DB_AUTO_MIGRATE:-true}" == false ]] || fail "DB_AUTO_MIGRATE must be true or false"
 env_bindings=("NODE_ENV=production" "APP_MODE=production" "APP_URL=${APP_URL%/}" \
+  "SHOPIFY_AUTH_MODE=${SHOPIFY_AUTH_MODE:-oauth}" \
   "STORES_JSON=$STORES_JSON" "SHOPIFY_SHOPS_ALLOWLIST=$SHOPIFY_SHOPS_ALLOWLIST" \
   "DB_AUTO_MIGRATE=${DB_AUTO_MIGRATE:-true}")
 for var in SHOPIFY_API_KEY SHOPIFY_ADMIN_USER_IDS MAIL_FROM GCS_BUCKET; do
