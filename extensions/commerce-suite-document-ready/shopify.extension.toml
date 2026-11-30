@@ -1,0 +1,36 @@
+[[extensions]]
+name = "Document ready"
+type = "flow_trigger"
+handle = "commerce-suite-document-ready"
+uid = "fed37a55-fcb5-8413-bc83-fe318e2ccf79004534d8"
+description = "An immutable document is ready for a configured workflow"
+
+[settings]
+
+[[settings.fields]]
+type = "email"
+key = "Email"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Document number"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Document type"
+
+[[settings.fields]]
+type = "url"
+key = "Document link"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Order reference"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Language"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Event id"

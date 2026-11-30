@@ -10,6 +10,7 @@
  * plus canonical amounts for that refund. A whole order is never silently
  * converted into a full credit. Returned snapshots are detached and frozen.
  */
+import { validateDocumentTemplate, validateDocumentDelivery, interpolateTemplate, resolveDocumentLanguage } from './communication-settings.js';
 
 const TYPES = new Set(['invoice', 'credit', 'quote']);
 const TEXT = {
@@ -233,8 +234,14 @@ export function createInvoiceSnapshot({ order, settings = {}, number, type = 'in
   const customer = party(order.billingAddress ? { ...order.customer, ...order.billingAddress, email: order.email ?? order.customer?.email, vatNumber: order.customer?.vatNumber } : order.customer);
   if (!customer.name) invalid('Customer name or billing address name is required');
   const issuedAt = date(settings.issuedAt ?? order.issuedAt ?? order.refund?.createdAt ?? order.processedAt ?? order.createdAt, 'issuedAt');
-  const language = text(settings.language ?? order.customerLocale ?? 'en', 30);
+  const language = text(resolveDocumentLanguage(settings, order.customerLocale), 30);
   try { Intl.getCanonicalLocales(language); } catch { invalid('Invalid document language'); }
+  const template = validateDocumentTemplate(settings.template ?? {});
+  const templateValues = { shop_name: seller.name, customer_name: customer.name, document_number: documentNumber, document_type: (TEXT[language.split('-')[0]] ?? TEXT.en)[type], order_reference: text(order.name ?? order.reference ?? order.id, 200) };
+  const hasTemplateNote = Object.hasOwn(settings.template ?? {}, 'note');
+  const hasTemplateFooter = Object.hasOwn(settings.template ?? {}, 'footer');
+  const note = order.note ?? (hasTemplateNote ? interpolateTemplate(template.note, templateValues) : settings.note);
+  const footer = hasTemplateFooter ? interpolateTemplate(template.footer, templateValues) : settings.footer;
   const sign = type === 'credit' ? -1 : 1;
   const warnings = [];
   const vatInGbpMinor = settings.vatInGbpMinor ?? order.vatInGbpMinor;
@@ -251,7 +258,7 @@ export function createInvoiceSnapshot({ order, settings = {}, number, type = 'in
     seller, customer, taxesIncluded: normalized.taxesIncluded, lines, totals,
     totalMinor: totals.totalMinor, vatInGbpMinor: vatInGbpMinor == null ? null : vatInGbpMinor * sign,
     vatConversion: settings.vatConversion ? { source: text(settings.vatConversion.source, 200), date: date(settings.vatConversion.date, 'vatConversion.date', false), rate: text(settings.vatConversion.rate, 80) } : null,
-    note: text(order.note ?? settings.note, 4000), footer: text(settings.footer, 2000), warnings,
+    template, note: text(note, 4000), footer: text(footer, 2000), warnings,
   };
   return freeze(structuredClone(snapshot));
 }
@@ -261,16 +268,37 @@ function money(value, snapshot, currency = snapshot.currency) { return new Intl.
 function rateLabel(line) { return [...new Set(line.taxes.map(tax => tax.rate == null ? '—' : `${Number((tax.rate * 100).toFixed(4))}%`))].join(' / ') || '—'; }
 function partyHtml(value) { return `<strong>${escape(value.name)}</strong>${value.address.map(line => `<div>${escape(line)}</div>`).join('')}${value.email ? `<div>${escape(value.email)}</div>` : ''}${value.vatNumber ? `<div>VAT: ${escape(value.vatNumber)}</div>` : ''}`; }
 
+const EMAIL_TEXT = {
+  en: { invoice: 'Invoice', credit: 'Credit note', quote: 'Quotation', greeting: 'Hello', attached: 'Your document is attached as a PDF.' },
+  de: { invoice: 'Rechnung', credit: 'Gutschrift', quote: 'Angebot', greeting: 'Guten Tag', attached: 'Ihr Dokument finden Sie als PDF im Anhang.' },
+  fr: { invoice: 'Facture', credit: 'Avoir', quote: 'Devis', greeting: 'Bonjour', attached: 'Votre document est joint au format PDF.' },
+};
+
+/** Render only email content. The worker supplies the verified sender and PDF attachment. */
+export function renderDocumentEmail(snapshot, delivery = {}) {
+  const template = validateDocumentDelivery(delivery);
+  const appearance = validateDocumentTemplate(snapshot.template ?? {});
+  const copy = EMAIL_TEXT[snapshot.language?.split('-')[0]] ?? EMAIL_TEXT.en;
+  const values = { shop_name: snapshot.seller.name, customer_name: snapshot.customer.name, document_number: snapshot.number, document_type: copy[snapshot.type], order_reference: snapshot.orderReference };
+  const subject = (template.subject ? interpolateTemplate(template.subject, values) : `${copy[snapshot.type]} ${snapshot.number}`).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, 250);
+  const body = template.body ? interpolateTemplate(template.body, values) : `${copy.greeting} ${snapshot.customer.name},\n\n${copy.attached}\n\n${snapshot.seller.name}`;
+  const html = `<!doctype html><html lang="${escape(snapshot.language)}"><head><meta charset="utf-8"></head><body style="margin:0;background:#f4f6f4;font:15px/1.6 Arial,sans-serif;color:#19372c"><main style="max-width:600px;margin:24px auto;padding:32px;background:white;border-top:4px solid ${appearance.accentColor}"><strong>${escape(snapshot.seller.name)}</strong><h1>${escape(copy[snapshot.type])} ${escape(snapshot.number)}</h1><p>${escape(body).replace(/\r?\n/g, '<br>')}</p></main></body></html>`;
+  return { subject, html, text: body };
+}
+
 export function renderDocumentHtml(snapshot) {
   const t = labels(snapshot);
+  const template = validateDocumentTemplate(snapshot.template ?? {});
+  const compact = template.style === 'compact';
   const row = (label, amount, currency) => `<div class="amount"><span>${escape(label)}</span><strong>${escape(money(amount, snapshot, currency))}</strong></div>`;
-  return `<!doctype html><html lang="${escape(snapshot.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(t[snapshot.type])} ${escape(snapshot.number)}</title><style>body{font:14px/1.5 Arial,sans-serif;color:#19372c;max-width:850px;margin:40px auto;padding:24px}h1{font-size:28px;letter-spacing:2px;border-bottom:3px solid #325d47;padding-bottom:18px}.parties{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin:30px 0}small{color:#617769}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{padding:12px 8px;border-bottom:1px solid #dfe7e1;text-align:left}th{background:#f0f5f1}td:last-child,th:last-child{text-align:right}.totals{max-width:360px;margin:24px 0 24px auto}.amount{display:flex;justify-content:space-between;gap:16px;padding:5px 0}.amount:last-child{border-top:2px solid #dfe7e1;margin-top:8px;padding-top:12px}footer{border-top:1px solid #dfe7e1;margin-top:36px;padding-top:18px;color:#617769;font-size:12px}.note{white-space:pre-wrap}@media print{body{margin:0;max-width:none}tr{break-inside:avoid}}@media(max-width:580px){body{padding:12px}.parties{grid-template-columns:1fr}table{font-size:12px}th,td{padding:8px 3px}}</style></head><body><h1>${escape(t[snapshot.type])}</h1><div><strong>${escape(t.number)}:</strong> ${escape(snapshot.number)}</div><div>${escape(t.issued)}: ${escape(snapshot.issuedAt)}</div>${snapshot.supplyDate ? `<div>${escape(t.supply)}: ${escape(snapshot.supplyDate)}</div>` : ''}<div>${escape(t.reference)}: ${escape(snapshot.orderReference)}</div>${snapshot.originalInvoiceNumber ? `<div>${escape(t.original)}: ${escape(snapshot.originalInvoiceNumber)}</div>` : ''}${snapshot.validUntil ? `<div>${escape(t.valid)}: ${escape(snapshot.validUntil)}</div>` : ''}<section class="parties"><div><small>${escape(t.from)}</small><br>${partyHtml(snapshot.seller)}</div><div><small>${escape(t.bill)}</small><br>${partyHtml(snapshot.customer)}</div></section><table><thead><tr><th>${escape(t.description)}</th><th>${escape(t.quantity)}</th><th>${escape(t.vat)}</th><th>${escape(t.net)}</th></tr></thead><tbody>${snapshot.lines.map(line => `<tr><td>${escape(line.title)}${line.sku ? `<br><small>${escape(line.sku)}</small>` : ''}</td><td>${line.quantity}</td><td>${escape(rateLabel(line))}</td><td>${escape(money(line.netMinor, snapshot))}</td></tr>`).join('')}</tbody></table><section class="totals">${row(t.subtotal, snapshot.totals.subtotalMinor)}${row(t.shipping, snapshot.totals.shippingNetMinor)}${row(t.vat, snapshot.totals.taxMinor)}${snapshot.totals.otherChargesMinor ? row('Other charges', snapshot.totals.otherChargesMinor) : ''}${snapshot.vatInGbpMinor != null ? row(t.taxGbp, snapshot.vatInGbpMinor, 'GBP') : ''}${row(t.total, snapshot.totals.totalMinor)}</section>${snapshot.note ? `<p class="note">${escape(snapshot.note)}</p>` : ''}${snapshot.footer ? `<footer class="note">${escape(snapshot.footer)}</footer>` : ''}</body></html>`;
+  return `<!doctype html><html lang="${escape(snapshot.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(t[snapshot.type])} ${escape(snapshot.number)}</title><style>body{font:${compact ? '12px/1.4' : '14px/1.5'} Arial,sans-serif;color:#19372c;max-width:850px;margin:${compact ? '24px' : '40px'} auto;padding:${compact ? '16px' : '24px'}}h1{font-size:${compact ? '24px' : '28px'};letter-spacing:2px;color:${template.accentColor};border-bottom:3px solid ${template.accentColor};padding-bottom:${compact ? '10px' : '18px'}}.parties{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin:${compact ? '18px' : '30px'} 0}small{color:#617769}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{padding:${compact ? '7px 6px' : '12px 8px'};border-bottom:1px solid #dfe7e1;text-align:left}th{background:#f0f5f1}td:last-child,th:last-child{text-align:right}.totals{max-width:360px;margin:24px 0 24px auto}.amount{display:flex;justify-content:space-between;gap:16px;padding:5px 0}.amount:last-child{border-top:2px solid ${template.accentColor};margin-top:8px;padding-top:12px}footer{border-top:1px solid #dfe7e1;margin-top:36px;padding-top:18px;color:#617769;font-size:12px}.note{white-space:pre-wrap}@media print{body{margin:0;max-width:none}tr{break-inside:avoid}}@media(max-width:580px){body{padding:12px}.parties{grid-template-columns:1fr}table{font-size:12px}th,td{padding:8px 3px}}</style></head><body data-template-style="${template.style}"><h1>${escape(t[snapshot.type])}</h1><div><strong>${escape(t.number)}:</strong> ${escape(snapshot.number)}</div><div>${escape(t.issued)}: ${escape(snapshot.issuedAt)}</div>${snapshot.supplyDate ? `<div>${escape(t.supply)}: ${escape(snapshot.supplyDate)}</div>` : ''}<div>${escape(t.reference)}: ${escape(snapshot.orderReference)}</div>${snapshot.originalInvoiceNumber ? `<div>${escape(t.original)}: ${escape(snapshot.originalInvoiceNumber)}</div>` : ''}${snapshot.validUntil ? `<div>${escape(t.valid)}: ${escape(snapshot.validUntil)}</div>` : ''}<section class="parties"><div><small>${escape(t.from)}</small><br>${partyHtml(snapshot.seller)}</div><div><small>${escape(t.bill)}</small><br>${partyHtml(snapshot.customer)}</div></section><table><thead><tr><th>${escape(t.description)}</th><th>${escape(t.quantity)}</th><th>${escape(t.vat)}</th><th>${escape(t.net)}</th></tr></thead><tbody>${snapshot.lines.map(line => `<tr><td>${escape(line.title)}${template.showSku && line.sku ? `<br><small>${escape(line.sku)}</small>` : ''}</td><td>${line.quantity}</td><td>${escape(rateLabel(line))}</td><td>${escape(money(line.netMinor, snapshot))}</td></tr>`).join('')}</tbody></table><section class="totals">${row(t.subtotal, snapshot.totals.subtotalMinor)}${row(t.shipping, snapshot.totals.shippingNetMinor)}${row(t.vat, snapshot.totals.taxMinor)}${snapshot.totals.otherChargesMinor ? row('Other charges', snapshot.totals.otherChargesMinor) : ''}${snapshot.vatInGbpMinor != null ? row(t.taxGbp, snapshot.vatInGbpMinor, 'GBP') : ''}${row(t.total, snapshot.totals.totalMinor)}</section>${snapshot.note ? `<p class="note">${escape(snapshot.note)}</p>` : ''}${snapshot.footer ? `<footer class="note">${escape(snapshot.footer)}</footer>` : ''}</body></html>`;
 }
 
 /** Generate a real PDF Buffer. Optional font Buffer/path supports additional scripts. */
 export async function renderDocumentPdf(snapshot, { font } = {}) {
+  const template = validateDocumentTemplate(snapshot.template ?? {});
   if (!font) {
-    const corpus = [snapshot.number, snapshot.orderReference, snapshot.originalInvoiceNumber, snapshot.seller.name, ...snapshot.seller.address, snapshot.customer.name, ...snapshot.customer.address, ...snapshot.lines.flatMap(line => [line.title, line.sku]), snapshot.note, snapshot.footer].filter(Boolean).join('');
+    const corpus = [snapshot.number, snapshot.orderReference, snapshot.originalInvoiceNumber, snapshot.seller.name, ...snapshot.seller.address, snapshot.customer.name, ...snapshot.customer.address, ...snapshot.lines.flatMap(line => [line.title, ...(template.showSku ? [line.sku] : [])]), snapshot.note, snapshot.footer].filter(Boolean).join('');
     if (/[^\u0000-\u00ff\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u2013\u2014\u2018\u2019\u201a\u201c\u201d\u201e\u2020\u2021\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]/u.test(corpus)) {
       const error = new Error('A configured Unicode PDF font is required for the document content');
       error.code = 'PDF_FONT_REQUIRED'; error.status = 422; throw error;
@@ -278,28 +306,29 @@ export async function renderDocumentPdf(snapshot, { font } = {}) {
   }
   const { default: PDFDocument } = await import('pdfkit');
   const t = labels(snapshot);
+  const compact = template.style === 'compact';
   const issuedDate = new Date(`${snapshot.issuedAt}T00:00:00Z`);
-  const doc = new PDFDocument({ size: 'A4', margin: 48, bufferPages: true, info: { Title: `${t[snapshot.type]} ${snapshot.number}`, Author: snapshot.seller.name, CreationDate: issuedDate, ModDate: issuedDate } });
+  const doc = new PDFDocument({ size: 'A4', margin: compact ? 36 : 48, bufferPages: true, info: { Title: `${t[snapshot.type]} ${snapshot.number}`, Author: snapshot.seller.name, CreationDate: issuedDate, ModDate: issuedDate } });
   const chunks = [];
   const complete = new Promise((resolve, reject) => { doc.on('data', chunk => chunks.push(chunk)); doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject); });
   try {
     if (font) doc.font(font);
     else doc.font('Helvetica');
     const write = (value, options = {}) => doc.text(String(value ?? '').replace(/[\u202f\u00a0]/g, ' '), options);
-    doc.fontSize(24); write(t[snapshot.type]); doc.moveDown(0.6); doc.fontSize(10);
+    doc.fillColor(template.accentColor).fontSize(compact ? 20 : 24); write(t[snapshot.type]); doc.moveDown(compact ? 0.4 : 0.6); doc.fillColor('#19372c').fontSize(compact ? 9 : 10);
     write(`${t.number}: ${snapshot.number}`); write(`${t.issued}: ${snapshot.issuedAt}`);
     if (snapshot.supplyDate) write(`${t.supply}: ${snapshot.supplyDate}`);
     write(`${t.reference}: ${snapshot.orderReference}`);
     if (snapshot.originalInvoiceNumber) write(`${t.original}: ${snapshot.originalInvoiceNumber}`);
     if (snapshot.validUntil) write(`${t.valid}: ${snapshot.validUntil}`);
     for (const [label, value] of [[t.from, snapshot.seller], [t.bill, snapshot.customer]]) {
-      doc.moveDown(); doc.fontSize(11); write(label); doc.fontSize(10); write(value.name);
+      doc.moveDown(compact ? 0.6 : 1); doc.fillColor(template.accentColor).fontSize(11); write(label); doc.fillColor('#19372c').fontSize(compact ? 9 : 10); write(value.name);
       value.address.forEach(line => write(line)); if (value.email) write(value.email); if (value.vatNumber) write(`VAT: ${value.vatNumber}`);
     }
     doc.moveDown();
     for (const line of snapshot.lines) {
-      doc.fontSize(10); write(`${line.title}${line.sku ? ` [${line.sku}]` : ''}`);
-      doc.fontSize(9); write(`${t.quantity}: ${line.quantity}    ${t.vat}: ${rateLabel(line)}    ${t.net}: ${money(line.netMinor, snapshot)}`); doc.moveDown(0.6);
+      doc.fontSize(compact ? 9 : 10); write(`${line.title}${template.showSku && line.sku ? ` [${line.sku}]` : ''}`);
+      doc.fontSize(compact ? 8 : 9); write(`${t.quantity}: ${line.quantity}    ${t.vat}: ${rateLabel(line)}    ${t.net}: ${money(line.netMinor, snapshot)}`); doc.moveDown(compact ? 0.3 : 0.6);
     }
     doc.moveDown(); doc.fontSize(11);
     for (const [label, amount, currency] of [[t.subtotal, snapshot.totals.subtotalMinor], [t.shipping, snapshot.totals.shippingNetMinor], [t.vat, snapshot.totals.taxMinor], ...(snapshot.totals.otherChargesMinor ? [['Other charges', snapshot.totals.otherChargesMinor]] : []), ...(snapshot.vatInGbpMinor != null ? [[t.taxGbp, snapshot.vatInGbpMinor, 'GBP']] : []), [t.total, snapshot.totals.totalMinor]]) write(`${label}: ${money(amount, snapshot, currency)}`);

@@ -92,8 +92,8 @@ export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dep
 
   function emptyProductionValue(key, fallback) {
     if (/^shipping-rules-/.test(key) || /^commerce-bundles-/.test(key) || /^demo-(?:cart|restock)-/.test(key)) return [];
-    if (/^commerce-documents-/.test(key)) return { settings: { seller: { name: '', address: [], countryCode: '', vatNumber: '', email: '' }, language: 'en', automaticInvoices: false, automaticCreditNotes: false, automaticEmail: false } };
-    if (/^commerce-restock-/.test(key)) return { automatic: false, selected: null, items: [], frontendSubscribers: [] };
+    if (/^commerce-documents-/.test(key)) return { settings: { seller: { name: '', address: [], countryCode: stores.find(store => store.id === selected)?.country || 'DE', vatNumber: '', email: '' }, languageMode: 'customer', fallbackLanguage: 'de', template: { style: 'classic', accentColor: '#17674e', showSku: true, note: '', footer: '' }, delivery: { channel: 'manual', subject: '', body: '' }, automaticInvoices: false, automaticCreditNotes: false, automaticEmail: false } };
+    if (/^commerce-restock-/.test(key)) return { automatic: false, languageMode: 'customer', fallbackLanguage: 'de', senderName: '', template: { subject: '', heading: '', body: '', buttonText: '', accentColor: '#17674e' }, delivery: { channel: 'manual' } };
     if (/^sender-/.test(key)) return { sender: '', name: '', auto: false };
     if (/^(?:entity|vat)-/.test(key)) return '';
     if (/^(?:integration|enabled|auto-invoice|auto-restock|failure-alert)-/.test(key)) return false;

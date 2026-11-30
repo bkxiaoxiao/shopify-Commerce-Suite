@@ -1,13 +1,13 @@
 import { createHash, createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createInvoiceSnapshot } from './domain/documents.js';
+import { createInvoiceSnapshot, renderDocumentEmail } from './domain/documents.js';
 import { buildRestockJobs, isSellable, renderRestockEmail } from './domain/restock.js';
+import { validateDocumentSettings, validateRestockSettings, deliveryChannel, assertDeliveryReady, resolveRestockLanguage } from './domain/communication-settings.js';
 import {generatePdf} from './pdf.js';
 import { orderFromWebhook, creditFromWebhook } from './order-adapter.js';
 
 const PDF_FONT = fileURLToPath(new URL('./assets/fonts/NotoSansSC.ttf', import.meta.url));
 const PRIVATE_TOPICS = new Set(['customers/data_request', 'customers/redact', 'shop/redact']);
-const escape = value => String(value ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const hash = value => createHash('sha256').update(String(value)).digest('hex');
 const shortId = value => String(value ?? '').split('/').at(-1);
 const stableJson = value => JSON.stringify(value, (key, item) => item && typeof item === 'object' && !Array.isArray(item) ? Object.fromEntries(Object.entries(item).sort(([a], [b]) => a.localeCompare(b))) : item);
@@ -19,14 +19,7 @@ const email = value => {
 export async function documentSettings(store, shopId) {
   const state = await store.get(shopId, `commerce-documents-${shopId}`, {});
   const settings = state?.settings ?? {};
-  return {
-    ...settings,
-    seller: structuredClone(settings.seller ?? settings.legalEntity ?? state?.seller ?? state?.entity ?? {}),
-    language: settings.language ?? 'en',
-    automaticInvoices: settings.automaticInvoices === true,
-    automaticEmail: settings.automaticEmail === true,
-    automaticCreditNotes: settings.automaticCreditNotes === true || settings.creditNotes === true,
-  };
+  return validateDocumentSettings({ ...settings, seller: structuredClone(settings.seller ?? settings.legalEntity ?? state?.seller ?? (typeof state?.entity === 'object' ? state.entity : {}) ?? {}) });
 }
 
 function onlineQuantity(data) {
@@ -70,6 +63,12 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
       const error = new Error('Automatic restock notifications are paused');
       error.code = 'AUTOMATION_PAUSED'; throw error;
     }
+    return validateRestockSettings(state);
+  }
+  async function flowState(shopId) {
+    const output = {};
+    for (const handle of [config.flowRestockTriggerHandle, config.flowDocumentTriggerHandle].filter(Boolean)) output[handle] = await store.get(shopId, `flow-lifecycle:${handle}`, {});
+    return output;
   }
   async function product(shopId, variantId) {
     return (await store.pool.query('SELECT data FROM products WHERE shop_id=$1 AND id=$2', [shopId, variantId])).rows[0]?.data ?? null;
@@ -102,7 +101,7 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
   }
   async function scan(job) {
     await active(job.shop_id);
-    await restockEnabled(job.shop_id);
+    const settings = await restockEnabled(job.shop_id);
     const data = await product(job.shop_id, job.payload.variantId);
     if (!data) return { skipped: 'variant_removed' };
     const subscribers = (await store.pool.query('SELECT * FROM subscriptions WHERE shop_id=$1 AND variant_id=$2 AND active=true', [job.shop_id, job.payload.variantId])).rows;
@@ -113,7 +112,7 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
       const variant = variantFor(data, availability, market);
       const jobs = buildRestockJobs({ subscriptions: subscribers.filter(row => row.market === market).map(row => ({ ...row.data, id: row.id, email: row.email, variantId: row.variant_id, market: row.market, shopId: job.shop_id, status: row.data.status ?? 'active' })), variant, inventoryLevels: data.inventoryLevels, market, restockCycleId: job.payload.cycleId });
       for (const notification of jobs) {
-        await store.enqueue(job.shop_id, 'restock-email', { subscriptionId: notification.subscriptionId, variantId: notification.variantId, market, cycleId: job.payload.cycleId }, notification.id);
+        await store.enqueue(job.shop_id, 'restock-email', { subscriptionId: notification.subscriptionId, variantId: notification.variantId, market, cycleId: job.payload.cycleId, channel: settings.delivery.channel, settings }, notification.id);
         queued++;
       }
     }
@@ -153,18 +152,58 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
     if (!result.id) throw new Error('Email provider did not return a confirmed delivery request ID');
     return result.id;
   }
+  async function submitFlow(job, handle, payload) {
+    const prior = job.payload.flowDelivery;
+    if (prior?.status === 'accepted') return { accepted: true, acceptedAt: prior.acceptedAt };
+    if (prior && prior.status !== 'rejected') throw Object.assign(new Error('Shopify Flow acceptance is uncertain; review the workflow run before creating a new delivery request'), { code: 'FLOW_DELIVERY_UNCERTAIN' });
+    const stable = prior ?? { handle, payload, startedAt: new Date().toISOString() };
+    const attempt = { ...stable, status: 'started' };
+    const lease = await store.pool.query("UPDATE jobs SET payload=payload || jsonb_build_object('flowDelivery',$3::jsonb),lease_until=now()+interval '3 minutes' WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING id", [job.id, job.lease_token, JSON.stringify(attempt)]);
+    if (!lease.rows.length) throw new Error('Job lease was lost; no Shopify Flow event was submitted');
+    try {
+      const result = await shopify.flowTriggerReceive(job.shop_id, stable.handle, stable.payload);
+      if (result?.accepted !== true) throw Object.assign(new Error('Shopify Flow did not confirm event acceptance; review before retrying'), { code: 'FLOW_DELIVERY_UNCERTAIN' });
+    } catch (error) {
+      const status = error.code === 'FLOW_REJECTED' ? 'rejected' : 'uncertain';
+      await store.pool.query("UPDATE jobs SET payload=jsonb_set(payload,'{flowDelivery}',$3::jsonb) WHERE id=$1 AND lease_token=$2 AND status='running'", [job.id, job.lease_token, JSON.stringify({ ...attempt, status })]);
+      if (status === 'uncertain') error.code = 'FLOW_DELIVERY_UNCERTAIN';
+      throw error;
+    }
+    const acceptedAt = new Date().toISOString();
+    await store.pool.query("UPDATE jobs SET payload=jsonb_set(payload,'{flowDelivery}',$3::jsonb) WHERE id=$1 AND lease_token=$2 AND status='running'", [job.id, job.lease_token, JSON.stringify({ ...attempt, status: 'accepted', acceptedAt })]);
+    return { accepted: true, acceptedAt };
+  }
+  function documentLink(job, documentId) {
+    const issued = Math.floor(new Date(job.created_at).getTime() / 1000);
+    if (!Number.isFinite(issued) || issued > Date.now() / 1000 + 60 || issued + 7 * 86400 <= Date.now() / 1000) throw Object.assign(new Error('The document download window expired; create a new delivery request after review'), { code: 'DELIVERY_WINDOW_EXPIRED' });
+    const data = Buffer.from(JSON.stringify({ purpose: 'document-download', shopId: job.shop_id, documentId, exp: issued + 7 * 86400, iat: issued })).toString('base64url');
+    const token = `${data}.${createHmac('sha256', config.authSecret).update(data).digest('base64url')}`;
+    return `${config.appUrl}/public/documents/${encodeURIComponent(job.shop_id)}/${encodeURIComponent(documentId)}?token=${encodeURIComponent(token)}`;
+  }
   async function documentEmail(job) {
     await active(job.shop_id);
     const document = await store.document(job.shop_id, job.payload.documentId);
     if (!document) throw new Error('Document no longer exists');
     const snapshot = document.snapshot;
     const to = email(job.payload.to ?? snapshot.customer.email);
+    const raw = (await store.get(job.shop_id, `commerce-documents-${job.shop_id}`, {})).settings ?? {};
+    const settings = validateDocumentSettings(raw);
+    const selected = job.payload.channel ?? (job.payload.message ? 'resend' : deliveryChannel(raw, 'documents'));
+    const delivery = { ...settings.delivery, ...(job.payload.delivery ?? {}), channel: selected };
+    if (selected === 'shopify_flow') {
+      const accepted = job.payload.flowDelivery?.status === 'accepted';
+      if (!accepted) assertDeliveryReady(config, { delivery }, 'documents', await flowState(job.shop_id));
+      const payload = accepted ? job.payload.flowDelivery.payload : { 'Email': to, 'Document number': snapshot.number, 'Document type': snapshot.type, 'Document link': documentLink(job, document.id), 'Order reference': snapshot.orderReference || '', 'Language': snapshot.language, 'Event id': job.id };
+      const result = await submitFlow(job, config.flowDocumentTriggerHandle, payload);
+      await store.audit(job.shop_id, 'document.flow_submitted', { documentId: document.id, jobId: job.id });
+      return { documentId: document.id, channel: selected, flowAccepted: result.accepted, deliveryConfirmed: false };
+    }
+    assertDeliveryReady(config, { delivery }, 'documents', await flowState(job.shop_id));
     let message = job.payload.message;
     if (!message) {
       if (!config.resendApiKey || !config.mailFrom || config.mode === 'demo') throw new Error('Real email is not configured for this environment');
       const pdf = await generatePdf(snapshot, { font: config.pdfFontPath ?? PDF_FONT });
-      const name = `${snapshot.type === 'credit' ? 'Credit note' : snapshot.type === 'quote' ? 'Quotation' : 'Invoice'} ${snapshot.number}`;
-      message = { from: config.mailFrom, to: [to], subject: name, html: `<p>${escape(name)}</p><p>${escape(snapshot.seller.name)}</p><p>Your document is attached as a PDF.</p>`, text: `${name}\n${snapshot.seller.name}\nYour document is attached as a PDF.`, attachments: [{ filename: `${snapshot.number.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`, content: pdf.toString('base64') }] };
+      message = { from: config.mailFrom, to: [to], ...renderDocumentEmail(snapshot, delivery), attachments: [{ filename: `${snapshot.number.replace(/[^a-zA-Z0-9._-]/g, '_')}.pdf`, content: pdf.toString('base64') }] };
     }
     const providerId = await send(job, message);
     await store.audit(job.shop_id, 'document.email_accepted', { documentId: document.id, jobId: job.id, providerId });
@@ -181,10 +220,27 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
   }
   async function restockEmail(job) {
     await active(job.shop_id);
-    await restockEnabled(job.shop_id);
     const row = await store.subscription(job.shop_id, job.payload.subscriptionId);
     if (!row?.active || row.data.suppressed || row.data.unsubscribedAt) return { skipped: 'subscription_inactive' };
     if (row.variant_id !== job.payload.variantId || row.market !== job.payload.market) throw new Error('Restock job does not match its subscription');
+    const recordFlow = async acceptedAt => {
+      await store.pool.query("UPDATE subscriptions SET data=(data - 'blockedReason') || jsonb_build_object('status','flow_submitted','lastNotifiedCycleId',$3::text,'flowSubmittedAt',$4::text) WHERE shop_id=$1 AND id=$2", [job.shop_id, row.id, job.payload.cycleId, acceptedAt]);
+      await store.audit(job.shop_id, 'restock.flow_submitted', { subscriptionId: row.id, jobId: job.id });
+      return { subscriptionId: row.id, channel: 'shopify_flow', flowAccepted: true, deliveryConfirmed: false };
+    };
+    // A confirmed event has already left the app. Finalize its local receipt
+    // without submitting again, even if the merchant later pauses automation.
+    if (job.payload.flowDelivery?.status === 'accepted') return recordFlow(job.payload.flowDelivery.acceptedAt);
+    const currentSettings = await restockEnabled(job.shop_id);
+    const settings = job.payload.settings ? validateRestockSettings(job.payload.settings) : currentSettings;
+    const selected = job.payload.channel ?? (job.payload.message ? 'resend' : settings.delivery.channel);
+    settings.delivery.channel = selected;
+    if (selected === 'shopify_flow' && row.data.marketingConsent !== true) {
+      await store.pool.query("UPDATE subscriptions SET data=data || jsonb_build_object('blockedReason','marketing_consent_required') WHERE shop_id=$1 AND id=$2", [job.shop_id, row.id]);
+      await store.audit(job.shop_id, 'restock.flow_skipped', { subscriptionId: row.id, jobId: job.id, reason: 'marketing_consent_required' });
+      return { skipped: 'marketing_consent_required', subscriptionId: row.id };
+    }
+    assertDeliveryReady(config, settings, 'restock', await flowState(job.shop_id));
     const data = await product(job.shop_id, row.variant_id);
     if (!data) return { skipped: 'variant_removed' };
     // Refresh inventory, not just cached stock: notifications can sit in a
@@ -198,9 +254,21 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
     const levels = live.inventoryItem.inventoryLevels.nodes.map(level => ({ ...level, available: level.quantities.find(entry => entry.name === 'available')?.quantity }));
     if (!isSellable({ variant, inventoryLevels: levels, market: row.market })) return { skipped: 'not_currently_sellable' };
     const shop = configuredShop(job.shop_id);
+    if (selected === 'shopify_flow') {
+      const productLink = new URL(`/products/${encodeURIComponent(availability.product?.handle ?? data.handle ?? '')}`, `https://${shop.domain}`);
+      productLink.searchParams.set('variant', shortId(row.variant_id));
+      const language = resolveRestockLanguage(settings, row.data.language);
+      let result;
+      try { result = await submitFlow(job, config.flowRestockTriggerHandle, { 'Email': email(row.email), 'Product name': availability.product?.title ?? data.name ?? data.title, 'Variant id': row.variant_id, 'Product link': productLink.toString(), 'Subscription id': row.id, 'Language': language, 'Event id': job.id }); }
+      catch (error) {
+        if (error.code === 'FLOW_DELIVERY_UNCERTAIN') await store.pool.query("UPDATE subscriptions SET data=data || jsonb_build_object('blockedReason','flow_review_required') WHERE shop_id=$1 AND id=$2", [job.shop_id, row.id]);
+        throw error;
+      }
+      return recordFlow(result.acceptedAt);
+    }
     let message = job.payload.message;
     if (!message) {
-      const rendered = renderRestockEmail({ subscription: { ...row.data, email: row.email, variantId: row.variant_id, market: row.market }, product: { title: availability.product?.title ?? data.name ?? data.title, variantTitle: data.variantTitle, handle: availability.product?.handle ?? data.handle, imageUrl: data.image }, shop: { name: shop.name, domain: shop.domain }, unsubscribeUrl: unsubscribeUrl(job, row.id) });
+      const rendered = renderRestockEmail({ subscription: { ...row.data, email: row.email, variantId: row.variant_id, market: row.market }, product: { title: availability.product?.title ?? data.name ?? data.title, variantTitle: data.variantTitle, handle: availability.product?.handle ?? data.handle, imageUrl: data.image }, shop: { name: shop.name, domain: shop.domain }, unsubscribeUrl: unsubscribeUrl(job, row.id), settings });
       message = { from: config.mailFrom, to: [email(row.email)], ...rendered };
     }
     const providerId = await send(job, message);
@@ -249,7 +317,7 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
       await store.upsert('orders', job.shop_id, order.id, order);
       if (!settings.automaticInvoices) return { skipped: 'automatic_invoices_disabled' };
       const document = await store.createDocument(job.shop_id, `invoice:${shortId(order.id)}`, 'invoice', number => createInvoiceSnapshot({ order, settings, number }));
-      if (settings.automaticEmail && document.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: document.id, to: document.snapshot.customer.email }, `document-email:${job.shop_id}:${document.id}`);
+      if (settings.automaticEmail && document.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: document.id, to: document.snapshot.customer.email, channel: settings.delivery.channel, delivery: settings.delivery }, `document-email:${job.shop_id}:${document.id}`);
       await store.audit(job.shop_id, 'invoice.issued', { documentId: document.id, orderId: order.id });
       return { documentId: document.id };
     }
@@ -260,8 +328,8 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
       const original = (await store.pool.query("SELECT * FROM documents WHERE shop_id=$1 AND snapshot->>'type'='invoice' AND (snapshot->>'orderId'=$2 OR snapshot->>'orderId'=$3) ORDER BY created_at LIMIT 1", [job.shop_id, orderId, `gid://shopify/Order/${orderId}`])).rows[0];
       if (!original) throw new Error('Original invoice is not available yet; retry before creating the credit');
       const order = creditFromWebhook(data, original.snapshot);
-      const document = await store.createDocument(job.shop_id, `refund:${shortId(order.refundId)}`, 'credit', number => createInvoiceSnapshot({ order, settings: { ...settings, seller: original.snapshot.seller, language: original.snapshot.language }, number, type: 'credit' }));
-      if (settings.automaticEmail && document.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: document.id, to: document.snapshot.customer.email }, `document-email:${job.shop_id}:${document.id}`);
+      const document = await store.createDocument(job.shop_id, `refund:${shortId(order.refundId)}`, 'credit', number => createInvoiceSnapshot({ order, settings: { ...settings, seller: original.snapshot.seller, language: original.snapshot.language, languageMode: 'fixed' }, number, type: 'credit' }));
+      if (settings.automaticEmail && document.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: document.id, to: document.snapshot.customer.email, channel: settings.delivery.channel, delivery: settings.delivery }, `document-email:${job.shop_id}:${document.id}`);
       await store.audit(job.shop_id, 'credit.issued', { documentId: document.id, refundId: order.refundId });
       return { documentId: document.id };
     }
@@ -295,6 +363,12 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
         if (error.code === 'AUTOMATION_PAUSED') {
           await store.pool.query("UPDATE jobs SET status='pending',attempts=GREATEST(0,attempts-1),run_at=now()+interval '5 minutes',lease_token=NULL,lease_until=NULL,last_error=NULL WHERE id=$1 AND lease_token=$2", [job.id, job.lease_token]);
           results.push({ id: job.id, kind: job.kind, status: 'paused' });
+          continue;
+        }
+        if (error.code === 'FLOW_DELIVERY_UNCERTAIN') {
+          await store.pool.query("UPDATE jobs SET status='failed',last_error=$3,lease_until=NULL,lease_token=NULL WHERE id=$1 AND lease_token=$2 AND status='running'", [job.id, job.lease_token, String(error.message).slice(0,300)]);
+          await store.audit(job.shop_id, 'delivery.review_required', { jobId: job.id, channel: 'shopify_flow' });
+          results.push({ id: job.id, kind: job.kind, status: 'review_required', errorCode: error.code });
           continue;
         }
         // Preserve operational details in the private retry record; HTTP callers

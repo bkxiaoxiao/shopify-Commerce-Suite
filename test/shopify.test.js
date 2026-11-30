@@ -48,6 +48,45 @@ test('market availability sends a used country context and does not substitute a
   assert.equal((await shopify.contextualAvailability('uk','gid://shopify/ProductVariant/1','DE')).availableForSale,false);
 });
 
+test('public market availability uses tokenless Storefront access and rejects unrelated or failed responses',async t=>{
+  let response;
+  const {shopify}=await fixture(t,async(url,options)=>{
+    const input=JSON.parse(options.body);assert.equal(new URL(url).pathname,'/api/2026-10/graphql.json');
+    assert.equal(options.headers['Shopify-Storefront-Private-Token'],undefined);
+    assert.equal(options.headers['X-Shopify-Access-Token'],undefined);
+    assert.equal(input.variables.id,'gid://shopify/ProductVariant/123');assert.equal(input.variables.country,'DE');
+    assert.match(input.query,/@inContext\(country:\$country\)/);
+    return Response.json(response);
+  },{SHOPIFY_STOREFRONT_ACCESS_TOKEN:''});
+  response={data:{node:{id:'gid://shopify/ProductVariant/123',availableForSale:true}}};
+  assert.equal((await shopify.contextualAvailability('uk','gid://shopify/ProductVariant/123','DE')).availableForSale,true);
+  response={data:{node:{id:'gid://shopify/ProductVariant/999',availableForSale:true}}};
+  await assert.rejects(shopify.contextualAvailability('uk','gid://shopify/ProductVariant/123','DE'),{status:502});
+  response={errors:[{message:'not available'}]};
+  await assert.rejects(shopify.contextualAvailability('uk','gid://shopify/ProductVariant/123','DE'),{status:502});
+});
+
+test('Flow submits the handle and payload once and treats uncertain responses as requiring review',async t=>{
+  let calls=0,response;
+  const {shopify}=await fixture(t,async(_url,options)=>{
+    calls++;const input=JSON.parse(options.body);
+    assert.match(input.query,/flowTriggerReceive\(handle:\$handle,payload:\$payload\)/);
+    assert.equal(input.variables.handle,'commerce-suite-restock-ready');assert.deepEqual(input.variables.payload,{'Email':'emma@example.com','Event id':'event-1'});
+    if(response instanceof Error)throw response;
+    return response;
+  });
+  shopify.accessToken=async()=> 'fixture-admin-token';
+  const payload={'Email':'emma@example.com','Event id':'event-1'};
+  response=Response.json({data:{flowTriggerReceive:{userErrors:[]}}});
+  assert.deepEqual(await shopify.flowTriggerReceive('uk','commerce-suite-restock-ready',payload),{accepted:true});assert.equal(calls,1);
+  response=new Error('Network response lost');
+  await assert.rejects(shopify.flowTriggerReceive('uk','commerce-suite-restock-ready',payload),error=>error.code==='FLOW_DELIVERY_UNCERTAIN');assert.equal(calls,2);
+  response=Response.json({errors:[{message:'unknown execution error'}]});
+  await assert.rejects(shopify.flowTriggerReceive('uk','commerce-suite-restock-ready',payload),error=>error.code==='FLOW_DELIVERY_UNCERTAIN');assert.equal(calls,3);
+  response=Response.json({data:{flowTriggerReceive:{userErrors:[{message:'untrusted recipient emma@example.com'}]}}});
+  await assert.rejects(shopify.flowTriggerReceive('uk','commerce-suite-restock-ready',payload),error=>error.code==='FLOW_REJECTED'&&!error.message.includes('emma@example.com'));assert.equal(calls,4);
+});
+
 test('catalog sync keeps inactive inventory and incomplete location counts explicit',async t=>{
   const {store,shopify}=await fixture(t,async()=>{throw new Error('No network expected');});
   shopify.graphql=async(_,query)=>{assert.match(query,/products\(first:1,after:\$after\)/);assert.match(query,/variants\(first:10\)/);assert.match(query,/nodes\{isActive location/);assert.match(query,/inventoryLevels\(first:20\)[\s\S]+pageInfo/);return {products:{nodes:[{id:'gid://shopify/Product/1',title:'Fixture product',handle:'fixture',status:'ACTIVE',variants:{nodes:[{id:'gid://shopify/ProductVariant/1',title:'Default',sku:'fixture',price:'10.29',inventoryQuantity:5,inventoryPolicy:'DENY',inventoryItem:{id:'gid://shopify/InventoryItem/1',tracked:true,measurement:{weight:{value:1.5,unit:'KILOGRAMS'}},inventoryLevels:{nodes:[{isActive:false,location:{id:'location',isActive:true,fulfillsOnlineOrders:true},quantities:[{name:'available',quantity:5}]}],pageInfo:{hasNextPage:true}}}}],pageInfo:{hasNextPage:false}}}],pageInfo:{hasNextPage:false}}};};

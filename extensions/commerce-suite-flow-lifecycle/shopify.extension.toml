@@ -1,0 +1,6 @@
+[[extensions]]
+name = "Commerce Suite Flow lifecycle"
+type = "flow_trigger_lifecycle_callback"
+handle = "commerce-suite-flow-lifecycle"
+uid = "23f36175-534e-fd9d-5936-df5847e2e3370bdbaef4"
+url = "/flow/lifecycle-callback"

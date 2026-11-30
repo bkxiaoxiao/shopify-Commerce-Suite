@@ -161,6 +161,20 @@ gcloud run services update-traffic "$CLOUD_RUN_SERVICE" \
 
 Cloud Run 必须接收 Shopify 的授权回调、签名 webhook 和运费请求，因此脚本为指定服务配置公网 HTTPS 调用。**公网可调用不等于业务 API 可匿名读取。** 管理 API 必须要求有效会话/受支持的 Shopify 身份；webhook 必须校验原始请求体签名；OAuth 必须校验 state、店铺 allowlist 等；对外订阅表单需要自己的验证和限流。
 
+### 通知、模板与原生 Shopify 设置
+
+设置页分别保存店铺资料、PDF/邮件模板、到货提醒和发送渠道。客户语言优先使用订单/订阅记录中的客户语言，缺省德语；后台界面语言不改变客户消息语言。模板只影响以后创建的不可变单据快照，预览接口不创建单据、消耗单号或发送消息。
+
+Shopify 原生打印模板在 Settings → Shipping and delivery → Documents 管理；本应用的 PDF 模板与原生模板独立。Messaging 的营销模板在原生应用中编辑，本应用邮件文案用于直接事务邮件。原生营销到货提醒要求相应客户已订阅营销邮件，单次产品提醒申请不会自动扩大营销授权。
+
+Flow 的两个触发器位于 `extensions/commerce-suite-restock-ready/` 和 `extensions/commerce-suite-document-ready/`，生命周期回调位于 `extensions/commerce-suite-flow-lifecycle/`。自用 App 的 Flow 扩展需要 Shopify Plus。发布时保持该 App 的既有 client ID、URL 和权限；可以在隔离的 CLI 项目中仅复制这三个扩展，避免顺带发布尚未验收的主题或折扣扩展。生成的 UID 必须保留，不能重新随机创建。
+
+先部署支持 `POST /flow/lifecycle-callback` 的后端，再发布 Flow 扩展，最后设置 `SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE=commerce-suite-restock-ready` 和 `SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE=commerce-suite-document-ready`。回调校验原始 JSON 的 `X-Shopify-Hmac-Sha256`，按时间戳保留最新工作流启用状态。冷启动可能超过 Flow 的五秒时限，生产回调需要温实例。配置触发器句柄不表示客户邮件已经送达。
+
+到货 Flow：Restock alert ready → Get customer data（按 Email 查询）→ For each → 检查营销订阅状态 → Shopify Messaging。单据 Flow 提交带七日有效签名的 PDF 链接，接收成功仅代表交给工作流；最终发送结果在原生工作流核对。遇到无法确认 Flow 接收的网络故障，任务进入人工核对状态，不能盲目重发。直接 PDF 附件发送仍需配置 `RESEND_API_KEY` 和已验证的 `MAIL_FROM`；密钥不进入设置页、仓库或任务日志。未配置渠道及未启用工作流均不能开启自动发送。
+
+市场可售性查询使用官方 Storefront API 的公开无令牌能力（只查询变体可售状态、公开价格及商品信息），已有显式 Storefront token 时仍支持它。仓库库存通过已授权的 Admin API 核验；无准确变体/市场结果时不发送。
+
 入口设置见 [Cloud Run 公开访问](https://docs.cloud.google.com/run/docs/authenticating/public)。填写 Shopify 的 App URL 与允许的 redirect URLs 时必须使用实际最终域名及应用真实路由，不允许只填写示例域名就进入生产。
 
 ## 调度任务

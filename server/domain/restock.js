@@ -4,6 +4,7 @@
  * closed; canonical data must explicitly identify publication and online stock.
  */
 import { createHash } from 'node:crypto';
+import { validateRestockTemplate, interpolateTemplate, resolveRestockLanguage } from './communication-settings.js';
 
 function invalid(message) {
   const error = new TypeError(message);
@@ -109,12 +110,13 @@ const COPY = {
   fr: { subject: 'De nouveau en stock', title: 'De nouveau en stock', description: 'Le produit que vous attendiez est à nouveau disponible.', action: 'Voir le produit', availability: 'La disponibilité est vérifiée au paiement. Ce message ne réserve aucun stock.', reason: 'Vous recevez cet e-mail car vous avez demandé une alerte pour ce produit.', unsubscribe: 'Annuler cette alerte produit' },
 };
 
-export function renderRestockEmail({ subscription, product = {}, shop = {}, unsubscribeUrl } = {}) {
-  const validated = validateSubscription(subscription);
+export function renderRestockEmail({ subscription, product = {}, shop = {}, unsubscribeUrl, settings = {} } = {}) {
+  const validated = validateSubscription({ ...subscription, language: resolveRestockLanguage(settings, subscription?.language) });
   const t = COPY[validated.language.split('-')[0]] ?? COPY.en;
+  const template = validateRestockTemplate(settings.template ?? {});
   const name = plain(product.title ?? product.name, 500);
   if (!name) invalid('Product title is required');
-  const shopName = plain(shop.name, 250);
+  const shopName = plain(settings.senderName || shop.name, 250);
   if (!shopName) invalid('Shop name is required');
   const unsub = https(unsubscribeUrl, 'unsubscribeUrl');
   let productUrl = product.url ?? product.onlineStoreUrl;
@@ -126,8 +128,12 @@ export function renderRestockEmail({ subscription, product = {}, shop = {}, unsu
   destination.searchParams.set('variant', validated.variantId.split('/').at(-1));
   const imageUrl = product.imageUrl ? https(product.imageUrl, 'product.imageUrl') : null;
   const variantTitle = plain(product.variantTitle, 250);
-  const subject = `${t.subject}: ${name}`;
-  const html = `<!doctype html><html lang="${escape(validated.language)}"><head><meta charset="utf-8"></head><body style="margin:0;background:#f1f5f1;font:15px/1.6 Arial,sans-serif;color:#214635"><main style="max-width:560px;margin:24px auto;padding:32px;background:#fff"><strong>${escape(shopName)}</strong><h1>${escape(t.title)}</h1><p>${escape(t.description)}</p>${imageUrl ? `<img src="${escape(imageUrl)}" alt="${escape(name)}" style="width:100%;max-width:300px;height:auto">` : ''}<h2>${escape(name)}</h2>${variantTitle ? `<p>${escape(variantTitle)}</p>` : ''}<p><a href="${escape(destination.toString())}" style="display:inline-block;padding:12px 22px;background:#325d47;color:white;text-decoration:none;border-radius:5px">${escape(t.action)}</a></p><p style="font-size:12px;color:#687c6e">${escape(t.availability)}</p><hr style="border:0;border-top:1px solid #e1e8e1"><p style="font-size:12px;color:#687c6e">${escape(t.reason)}</p><a href="${escape(unsub)}" style="font-size:12px;color:#526c5b">${escape(t.unsubscribe)}</a></main></body></html>`;
-  const message = [shopName, t.title, name, variantTitle, t.description, destination.toString(), t.availability, t.reason, `${t.unsubscribe}: ${unsub}`].filter(Boolean).join('\n\n');
+  const values = { shop_name: shopName, product_title: name, variant_title: variantTitle, product_url: destination.toString() };
+  const subject = template.subject ? interpolateTemplate(template.subject, values) : `${t.subject}: ${name}`;
+  const title = template.heading ? interpolateTemplate(template.heading, values) : t.title;
+  const description = template.body ? interpolateTemplate(template.body, values) : t.description;
+  const action = template.buttonText ? interpolateTemplate(template.buttonText, values) : t.action;
+  const html = `<!doctype html><html lang="${escape(validated.language)}"><head><meta charset="utf-8"></head><body style="margin:0;background:#f1f5f1;font:15px/1.6 Arial,sans-serif;color:#214635"><main style="max-width:560px;margin:24px auto;padding:32px;background:#fff"><strong>${escape(shopName)}</strong><h1>${escape(title)}</h1><p>${escape(description).replace(/\r?\n/g, '<br>')}</p>${imageUrl ? `<img src="${escape(imageUrl)}" alt="${escape(name)}" style="width:100%;max-width:300px;height:auto">` : ''}<h2>${escape(name)}</h2>${variantTitle ? `<p>${escape(variantTitle)}</p>` : ''}<p><a href="${escape(destination.toString())}" style="display:inline-block;padding:12px 22px;background:${template.accentColor};color:white;text-decoration:none;border-radius:5px">${escape(action)}</a></p><p style="font-size:12px;color:#687c6e">${escape(t.availability)}</p><hr style="border:0;border-top:1px solid #e1e8e1"><p style="font-size:12px;color:#687c6e">${escape(t.reason)}</p><a href="${escape(unsub)}" style="font-size:12px;color:#526c5b">${escape(t.unsubscribe)}</a></main></body></html>`;
+  const message = [shopName, title, name, variantTitle, description, destination.toString(), t.availability, t.reason, `${t.unsubscribe}: ${unsub}`].filter(Boolean).join('\n\n');
   return { subject, html, text: message };
 }

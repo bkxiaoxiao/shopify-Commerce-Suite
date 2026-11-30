@@ -135,7 +135,7 @@ env_bindings=("NODE_ENV=production" "APP_MODE=production" "APP_URL=${APP_URL%/}"
   "SHOPIFY_AUTH_MODE=${SHOPIFY_AUTH_MODE:-oauth}" \
   "STORES_JSON=$STORES_JSON" "SHOPIFY_SHOPS_ALLOWLIST=$SHOPIFY_SHOPS_ALLOWLIST" \
   "DB_AUTO_MIGRATE=${DB_AUTO_MIGRATE:-true}")
-for var in SHOPIFY_API_KEY SHOPIFY_ADMIN_USER_IDS MAIL_FROM GCS_BUCKET; do
+for var in SHOPIFY_API_KEY SHOPIFY_ADMIN_USER_IDS MAIL_FROM GCS_BUCKET SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE; do
   if [[ -n "${!var:-}" ]]; then
     [[ "${!var}" != *'|'* && "${!var}" != *$'\n'* ]] || fail "$var contains an unsupported newline or | delimiter"
     env_bindings+=("$var=${!var}")

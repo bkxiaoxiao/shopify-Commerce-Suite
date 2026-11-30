@@ -11,6 +11,8 @@ import {validateQuote,createInvoiceSnapshot,renderDocumentHtml} from './domain/d
 import {validateSubscription} from './domain/restock.js';
 import {decimalMinor} from './shopify.js';
 import {generatePdf} from './pdf.js';
+import {validateDocumentSettings,validateRestockSettings,resolveRestockLanguage,assertDeliveryReady,deliveryChannel} from './domain/communication-settings.js';
+import {communicationStatus,templatePreview,FLOW_TRIGGERS} from './communication.js';
 
 const uiRoot=resolve(fileURLToPath(new URL('../ui/',import.meta.url)));
 const topics=new Set(['orders/paid','refunds/create','products/update','products/create','products/delete','inventory_levels/update','inventory_levels/connect','inventory_levels/disconnect','app/uninstalled','customers/data_request','customers/redact','shop/redact']);
@@ -30,13 +32,9 @@ function validateState(id,key,value,config){
   if(key===`commerce-bundles-${id}`){validateBundles(value);if(config.production)for(const b of value)for(const member of b.members||[b.buy,b.get].filter(Boolean)){if(!/^gid:\/\/shopify\/ProductVariant\/[1-9]\d*$/.test(member.variantId))fail(400,'组合必须选择实际 Shopify 变体');}return value;}
   if(key===`commerce-documents-${id}`){
     if(!value||typeof value!=='object'||Array.isArray(value)||Object.keys(value).some(k=>!['settings','entries'].includes(k))||(value.entries!==undefined&&(!Array.isArray(value.entries)||value.entries.length)))fail(400,'只能修改单据设置，已签发单据不可改写');
-    const s=value.settings;if(!s||typeof s!=='object'||Array.isArray(s))fail(400,'单据设置无效');
-    if(s.seller){if(typeof s.seller.name!=='string'||s.seller.name.length>250||!Array.isArray(s.seller.address)||s.seller.address.some(x=>typeof x!=='string'||x.length>300))fail(400,'开票主体及地址格式错误');if(s.seller.email)assertEmail(s.seller.email);}
-    for(const k of ['automaticInvoices','automaticEmail','automaticCreditNotes'])if(s[k]!==undefined&&typeof s[k]!=='boolean')fail(400,`${k} 必须为布尔值`);
-    if(s.language)try{Intl.getCanonicalLocales(s.language);}catch{fail(400,'单据语言格式错误');}
-    return value;
+    return {settings:validateDocumentSettings(value.settings)};
   }
-  if(key===`commerce-restock-${id}`){if(!value||Object.keys(value).some(k=>!['automatic','language','senderName'].includes(k))||typeof value.automatic!=='boolean')fail(400,'只能修改补货通知设置，订阅记录由接口保存');return value;}
+  if(key===`commerce-restock-${id}`)return validateRestockSettings(value);
   if(new RegExp(`^enabled-${id}-(shipping|bundles|documents|restock)$`).test(key)){if(typeof value!=='boolean')fail(400,'模块开关必须为布尔值');return value;}
   if(key===`capabilities-${id}`){if(!value||!['unknown','standard','plus'].includes(value.plan)||Object.keys(value).some(k=>!['plan','carrierAccess'].includes(k))||typeof value.carrierAccess!=='boolean')fail(400,'套餐能力配置无效');return value;}
   fail(400,'不支持修改此配置项');
@@ -44,14 +42,16 @@ function validateState(id,key,value,config){
 
 export function createApplication({config,store,shopify,runJobs}={}){
   async function bootstrap(id,user){
-    authorizeStore(user,id,config);
+    const selected=authorizeStore(user,id,config);
     const [state,productRows,documents,subscriptions,jobs,connection,orderRows]=await Promise.all([store.state(id),store.list('products',id),store.list('documents',id),store.list('subscriptions',id),store.list('jobs',id),store.installation(id),store.list('orders',id)]);
     const products=productRows.map(r=>r.data);
     const docValues=documents.map(r=>r.snapshot);
-    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents,orders:orderRows.map(r=>r.data),subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
+    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents,orders:orderRows.map(r=>r.data),subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
   }
+  async function flowState(id){return Object.fromEntries(await Promise.all(Object.values(FLOW_TRIGGERS).map(async handle=>[handle,await store.get(id,`flow-lifecycle:${handle}`,null)])));}
   async function saveSubscription(id,input){
-    const subscription=validateSubscription(input);
+    const preferences=validateRestockSettings(await store.get(id,`commerce-restock-${id}`,{}));
+    const subscription=validateSubscription({...input,language:resolveRestockLanguage(preferences,input.language)});
     if(!/^[A-Z]{2}$/.test(subscription.market))fail(400,'市场必须为 ISO 国家代码');
     const product=(await store.pool.query('SELECT data FROM products WHERE shop_id=$1 AND id=$2',[id,subscription.variantId])).rows[0]?.data;
     if(!product)fail(422,'此变体尚未同步，请联系商店');
@@ -116,6 +116,28 @@ export function createApplication({config,store,shopify,runJobs}={}){
         if(!config.taskSecret||!safeEqual(req.headers['x-internal-task-secret'],config.taskSecret))fail(401,'无效任务凭据');
         const result=await runJobs(5);return json(res,200,{ok:true,...result});
       }
+      if(req.method==='POST'&&path==='/flow/lifecycle-callback'){
+        const raw=await body(req,32768);let payload;try{payload=JSON.parse(raw);}catch{fail(400,'Invalid lifecycle payload');}
+        const selected=shopify.findShop(payload?.shopify_domain);
+        if(!selected||!verifyWebhook(raw,req.headers['x-shopify-hmac-sha256'],shopify.credentials(selected.domain).apiSecret))fail(401,'Invalid Flow lifecycle signature');
+        const handle=FLOW_TRIGGERS[payload.flow_trigger_definition_id];
+        const timestamp=Date.parse(payload.timestamp);
+        if(!handle||typeof payload.has_enabled_flow!=='boolean'||!Number.isFinite(timestamp)||timestamp>Date.now()+300000)fail(400,'Invalid lifecycle payload');
+        const state={enabled:payload.has_enabled_flow,updatedAt:new Date(timestamp).toISOString()};
+        const result=await store.pool.query("INSERT INTO app_state(shop_id,key,value) VALUES($1,$2,$3) ON CONFLICT(shop_id,key) DO UPDATE SET value=EXCLUDED.value,revision=app_state.revision+1,updated_at=now() WHERE COALESCE(app_state.value->>'updatedAt','') < EXCLUDED.value->>'updatedAt' RETURNING key",[selected.id,`flow-lifecycle:${handle}`,JSON.stringify(state)]);
+        return json(res,200,{received:true,updated:result.rows.length>0});
+      }
+      const publicDocument=path.match(/^\/public\/documents\/([a-z0-9-]+)\/([A-Za-z0-9-]+)$/);
+      if(req.method==='GET'&&publicDocument){
+        const [,id,documentId]=publicDocument;
+        const grant=verifyToken(url.searchParams.get('token'),config.authSecret);
+        if(grant.purpose!=='document-download'||grant.shopId!==id||grant.documentId!==documentId)fail(401,'Invalid document download link');
+        activeInstallation(await store.installation(id));
+        const document=await store.document(id,documentId);if(!document)fail(404,'Document not found');
+        const filename=String(document.snapshot.number).replace(/[^A-Za-z0-9._-]/g,'_');
+        res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Robots-Tag','noindex, nofollow');
+        return send(res,200,'application/pdf',await generatePdf(document.snapshot),{'Cache-Control':'private, no-store','Content-Disposition':`attachment; filename="${filename}.pdf"`});
+      }
       if(req.method==='GET'&&path==='/auth/start'){
         const handoff=verifyToken(url.searchParams.get('token'),config.authSecret);
         if(handoff.purpose!=='oauth-handoff'||!handoff.nonce||!config.stores.some(s=>s.id===handoff.storeId))fail(401,'无效授权启动凭据');
@@ -168,12 +190,24 @@ export function createApplication({config,store,shopify,runJobs}={}){
         if(req.method==='PUT'&&stateRoute){
           const [,id,encodedKey]=stateRoute;authorizeStore(user,id,config);const key=decodeURIComponent(encodedKey);const input=await jsonBody(req);
           if(!Number.isInteger(input.revision)||input.revision<0)fail(400,'revision 必须为非负整数');
-          const value=validateState(id,key,input.value,config),revision=await store.put(id,key,value,input.revision);
+          const value=validateState(id,key,input.value,config);
+          if(config.production&&key===`commerce-documents-${id}`&&value.settings.automaticEmail)assertDeliveryReady(config,value.settings,'documents',await flowState(id));
+          if(config.production&&key===`commerce-restock-${id}`&&value.automatic)assertDeliveryReady(config,value,'restock',await flowState(id));
+          const revision=await store.put(id,key,value,input.revision);
           await store.audit(id,'settings.updated',{key,revision});return json(res,200,{revision});
         }
         const route=path.match(/^\/api\/stores\/([a-z0-9-]+)\/(.*)$/);
         if(!route)fail(404,'接口不存在');
         const [,id,action]=route,s=authorizeStore(user,id,config);
+        if(req.method==='POST'&&action==='templates/preview'){
+          const input=await jsonBody(req,32768);
+          if(!['invoice','restock','document-email'].includes(input.kind)||!['html','pdf',undefined].includes(input.format))fail(400,'Invalid template preview type or format');
+          if(input.format==='pdf'&&input.kind!=='invoice')fail(400,'PDF preview is available for invoice templates');
+          const settings=input.kind==='restock'?validateRestockSettings(input.settings||{}):validateDocumentSettings(input.settings||{});
+          const preview=templatePreview(input.kind,settings,s);
+          if(input.format==='pdf')return send(res,200,'application/pdf',await generatePdf(preview.snapshot),{'Content-Disposition':'inline; filename="PREVIEW-0001.pdf"'});
+          const {snapshot,...view}=preview;return json(res,200,view);
+        }
         if(req.method==='POST'&&action==='connect'){if(!s.domain)fail(412,'请先配置店铺域名');shopify.credentials(s.domain);if(config.shopifyAuthMode==='client_credentials'){const result=await shopify.connectClientCredentials(id);return json(res,200,{connected:true,jobId:result.jobId});}const nonce=randomUUID();await store.nonce(createHash('sha256').update(`handoff:${nonce}`).digest('hex'),id,new Date(Date.now()+60000));const token=signToken({purpose:'oauth-handoff',storeId:id,nonce},config.authSecret,60);return json(res,200,{url:`${config.appUrl}/auth/start?token=${encodeURIComponent(token)}`});}
         if(req.method==='POST'&&action==='sync'){activeInstallation(await store.installation(id));const jobId=await store.enqueue(id,'sync',{resource:'products'});await store.audit(id,'sync.requested',{jobId});return json(res,202,{jobId});}
         if(req.method==='POST'&&action==='carrier'){activeInstallation(await store.installation(id));const result=await shopify.registerCarrier(id);await store.audit(id,'carrier.registered',{id:result.id});return json(res,201,{carrier:result});}
@@ -192,7 +226,7 @@ export function createApplication({config,store,shopify,runJobs}={}){
           return send(res,200,'application/pdf',await generatePdf(document.snapshot),{'Content-Disposition':`attachment; filename="${document.snapshot.number}.pdf"`});
         }
         const mailRoute=action.match(/^documents\/([A-Za-z0-9-]+)\/send$/);
-        if(req.method==='POST'&&mailRoute){if(!config.resendApiKey||!config.mailFrom)fail(412,'请先配置邮件服务及通过验证的发件人');const document=await store.document(id,mailRoute[1]);if(!document)fail(404,'单据不存在');const input=await jsonBody(req,4096),to=assertEmail(input.to||document.snapshot.customer.email);const requestKey=req.headers['idempotency-key']?safeId(req.headers['idempotency-key']):randomUUID();const jobId=await store.enqueue(id,'document-email',{documentId:document.id,to},`document-mail:${id}:${document.id}:${requestKey}`);await store.audit(id,'document.send_requested',{documentId:document.id,jobId});return json(res,202,{jobId});}
+        if(req.method==='POST'&&mailRoute){const settings=validateDocumentSettings((await store.get(id,`commerce-documents-${id}`,{})).settings||{});assertDeliveryReady(config,settings,'documents',await flowState(id));const document=await store.document(id,mailRoute[1]);if(!document)fail(404,'单据不存在');const input=await jsonBody(req,4096),to=assertEmail(input.to||document.snapshot.customer.email);const requestKey=req.headers['idempotency-key']?safeId(req.headers['idempotency-key']):randomUUID();const channel=deliveryChannel(settings,'documents');const jobId=await store.enqueue(id,'document-email',{documentId:document.id,to,channel},`document-mail:${id}:${document.id}:${requestKey}`);await store.audit(id,'document.send_requested',{documentId:document.id,jobId,channel});return json(res,202,{jobId,channel});}
         if(req.method==='POST'&&action==='subscriptions'){const subscription=await saveSubscription(id,await jsonBody(req,16384));return json(res,201,{subscription});}
         const retry=action.match(/^jobs\/(.+)\/retry$/);
         if(req.method==='POST'&&retry){const jobId=decodeURIComponent(retry[1]);const prior=(await store.pool.query('SELECT kind,payload FROM jobs WHERE shop_id=$1 AND id=$2',[id,jobId])).rows[0];if(prior&&['document-email','restock-email'].includes(prior.kind)&&prior.payload.deliveryStartedAt&&Date.now()-Date.parse(prior.payload.deliveryStartedAt)>23*3600000)fail(409,'邮件已超出提供方的安全幂等窗口，请先核对发送记录，再通过单据发送创建新任务');const {rows}=await store.pool.query("UPDATE jobs SET status='pending',attempts=0,run_at=now(),last_error=NULL,lease_token=NULL,lease_until=NULL WHERE shop_id=$1 AND id=$2 AND status='failed' RETURNING id",[id,jobId]);if(!rows.length)fail(409,'仅可重试已失败任务');await store.audit(id,'job.retried',{jobId});return json(res,202,{jobId});}

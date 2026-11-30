@@ -35,9 +35,11 @@ export function loadConfig(env=process.env) {
   const credentials=JSON.parse(env.SHOPIFY_SHOP_CREDENTIALS||'{}');
   const allowlist=new Set((env.SHOPIFY_SHOPS_ALLOWLIST||stores.map(s=>s.domain).filter(Boolean).join(',')).split(',').filter(Boolean));
   for(const s of stores)if(s.domain&&!allowlist.has(s.domain))throw new Error(`Store ${s.id} is outside SHOPIFY_SHOPS_ALLOWLIST`);
+  for(const key of ['SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE','SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE'])if(env[key]&&!/^[a-z][a-z0-9-]{2,100}$/.test(env[key]))throw new Error(`${key} must be a published extension handle`);
   return {mode,production,shopifyAuthMode,port:Number(env.PORT||8080),host:'0.0.0.0',appUrl:parsed.origin,authSecret,encryptionKey,
     databaseUrl:env.DATABASE_URL,dbAutoMigrate:env.DB_AUTO_MIGRATE!=='false',adminPassword:env.ADMIN_PASSWORD,
     taskSecret:env.INTERNAL_TASK_SECRET,mailFrom:env.MAIL_FROM,resendApiKey:env.RESEND_API_KEY,stores,allowlist,
+    flowRestockTriggerHandle:env.SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE,flowDocumentTriggerHandle:env.SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE,
     shopifyApiVersion:env.SHOPIFY_API_VERSION||'2026-10',shopifyScopes:env.SHOPIFY_SCOPES||'read_products,read_inventory,read_locations,read_orders,write_app_proxy,write_shipping,write_discounts',
     adminUserIds,
     credentialsFor(shop){return credentials[shop]||{apiKey:env.SHOPIFY_API_KEY,apiSecret:env.SHOPIFY_API_SECRET,storefrontToken:env.SHOPIFY_STOREFRONT_ACCESS_TOKEN};}};

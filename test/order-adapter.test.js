@@ -28,6 +28,7 @@ test('paid REST-shaped webhook becomes an integer canonical order without mutati
   assert.equal(order.shippingTaxMinor, 100);
   assert.equal(order.totalMinor, 22200);
   assert.equal(order.customer.name, 'Emma Example');
+  assert.equal(order.customerLocale, null, 'an absent customer locale must not invent English before the store fallback is applied');
   const result = createInvoiceSnapshot({ order, settings, number: 'INV-123' });
   assert.equal(result.totalMinor, 22200);
   assert.equal(result.totals.taxMinor, 3700);

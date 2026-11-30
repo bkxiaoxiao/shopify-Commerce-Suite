@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInvoiceSnapshot, validateQuote, renderDocumentHtml, renderDocumentPdf } from '../server/domain/documents.js';
+import { createInvoiceSnapshot, validateQuote, renderDocumentHtml, renderDocumentPdf, renderDocumentEmail } from '../server/domain/documents.js';
 
 const seller = { name: 'Company UK Ltd', address: ['1 Example Street', 'London'], countryCode: 'GB', vatNumber: 'GB123456789' };
 const settings = { seller, language: 'en-GB' };
@@ -161,4 +161,61 @@ test('PDF does not silently render missing Unicode glyphs with the default font'
   const source = order(); source.lineItems[0].title = '训练架';
   const snapshot = createInvoiceSnapshot({ order: source, settings, number: 'INV-Unicode' });
   await assert.rejects(renderDocumentPdf(snapshot), error => error.code === 'PDF_FONT_REQUIRED' && error.status === 422);
+});
+
+test('issued documents freeze template choices and resolved text without changing financial data', () => {
+  const selected = { ...settings, template: { style: 'compact', accentColor: '#124589', showSku: false, note: 'Reference {{document_number}} for {{customer_name}}', footer: '{{shop_name}} — payment terms apply' } };
+  const snapshot = createInvoiceSnapshot({ order: order(), settings: selected, number: 'INV-TEMPLATE' });
+  selected.template.accentColor = '#ff0000'; selected.template.note = 'Changed for future documents';
+  const html = renderDocumentHtml(snapshot);
+  assert.equal(snapshot.template.accentColor, '#124589');
+  assert.match(snapshot.note, /^Reference INV-TEMPLATE for Emma Example$/);
+  assert.match(snapshot.footer, /^Company UK Ltd/);
+  assert.match(html, /data-template-style="compact"/);
+  assert.match(html, /#124589/);
+  assert.doesNotMatch(html, /RACK-01|#ff0000|Changed for future/);
+  assert.match(html, /VAT/);
+  assert.match(html, /232\.00/);
+  assert.equal(snapshot.lines[0].sku, 'RACK-01');
+  assert.equal(snapshot.totalMinor, 23200);
+  assert.throws(() => { snapshot.template.style = 'classic'; }, TypeError);
+});
+
+test('customer document language uses the customer locale and falls back to German', () => {
+  const selected = { seller, languageMode: 'customer', fallbackLanguage: 'de', language: 'en' };
+  assert.equal(createInvoiceSnapshot({ order: { ...order(), customerLocale: 'fr-FR' }, settings: selected, number: 'INV-FR' }).language, 'fr-FR');
+  const fallback = createInvoiceSnapshot({ order: order(), settings: selected, number: 'INV-DE' });
+  assert.equal(fallback.language, 'de');
+  assert.match(renderDocumentHtml(fallback), /RECHNUNG/);
+  assert.equal(createInvoiceSnapshot({ order: { ...order(), customerLocale: 'es' }, settings: selected, number: 'INV-UNKNOWN' }).language, 'de');
+  assert.equal(createInvoiceSnapshot({ order: { ...order(), customerLocale: 'de' }, settings: { ...selected, languageMode: 'fixed', language: 'en-GB' }, number: 'INV-FIXED' }).language, 'en-GB');
+});
+
+test('document emails localize default content and safely interpolate allowed fields', () => {
+  const snapshot = createInvoiceSnapshot({ order: { ...order(), customer: { ...order().customer, name: '<Emma>\r\nBcc: injected@example.com' } }, settings: { seller, languageMode: 'customer', fallbackLanguage: 'de' }, number: 'INV-MAIL' });
+  const fallback = renderDocumentEmail(snapshot);
+  assert.match(fallback.subject, /^Rechnung INV-MAIL$/);
+  assert.match(fallback.text, /PDF im Anhang/);
+  const custom = renderDocumentEmail(snapshot, { subject: '{{customer_name}} — {{document_number}}', body: 'Hello {{customer_name}}\n{{document_type}} {{document_number}} / {{order_reference}}\n{{shop_name}}' });
+  assert.doesNotMatch(custom.subject, /[\r\n]/);
+  assert.doesNotMatch(custom.html, /<Emma>|<script>/);
+  assert.match(custom.html, /&lt;Emma&gt;/);
+  assert.match(custom.html, /<br>/);
+  assert.match(custom.text, /Company UK Ltd/);
+  assert.throws(() => renderDocumentEmail(snapshot, { subject: 'Invoice\r\nBcc: injected@example.com' }), /line|header|subject/i);
+  assert.throws(() => renderDocumentEmail(snapshot, { body: '{{access_token}}' }), /token|variable|placeholder/i);
+});
+
+test('compact PDF templates visibly reduce page count while preserving real PDF output', async () => {
+  const source = order();
+  source.lineItems = Array.from({ length: 120 }, (_, index) => ({ title: `Training item ${index + 1}`, sku: `SKU-${index}`, quantity: 1, unitPriceMinor: 100, taxMinor: 20, taxRate: 0.2 }));
+  source.shippingMinor = 0; source.shippingTaxMinor = 0; source.totalMinor = 14400;
+  const classic = createInvoiceSnapshot({ order: source, settings: { ...settings, template: { style: 'classic', accentColor: '#17674e', showSku: true } }, number: 'INV-CLASSIC' });
+  const compact = createInvoiceSnapshot({ order: source, settings: { ...settings, template: { style: 'compact', accentColor: '#124589', showSku: false } }, number: 'INV-COMPACT' });
+  const [a, b] = await Promise.all([renderDocumentPdf(classic), renderDocumentPdf(compact)]);
+  const pageCount = pdf => (pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length;
+  assert.equal(a.subarray(0, 5).toString(), '%PDF-');
+  assert.equal(b.subarray(0, 5).toString(), '%PDF-');
+  assert.ok(pageCount(b) < pageCount(a), 'the compact PDF uses fewer pages for the same lines');
+  assert.equal(classic.totalMinor, compact.totalMinor);
 });

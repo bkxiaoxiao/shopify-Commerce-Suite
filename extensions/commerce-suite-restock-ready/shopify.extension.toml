@@ -1,0 +1,36 @@
+[[extensions]]
+name = "Restock alert ready"
+type = "flow_trigger"
+handle = "commerce-suite-restock-ready"
+uid = "f025629d-2895-96e7-3a75-9714f327faefc41e16d1"
+description = "A requested variant is available for a store market"
+
+[settings]
+
+[[settings.fields]]
+type = "email"
+key = "Email"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Product name"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Variant id"
+
+[[settings.fields]]
+type = "url"
+key = "Product link"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Subscription id"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Language"
+
+[[settings.fields]]
+type = "single_line_text_field"
+key = "Event id"

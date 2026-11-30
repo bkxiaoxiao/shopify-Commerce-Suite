@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { createStore } from '../server/store.js';
 import { createJobRunner, documentSettings } from '../server/jobs.js';
 import { createInvoiceSnapshot } from '../server/domain/documents.js';
+import { verifyToken } from '../server/security.js';
 
 const variantId = 'gid://shopify/ProductVariant/123';
 const inventory = (available = 1, active = true) => [{ isActive: active, available, quantities: [{ name: 'available', quantity: available }], location: { id: 'gid://shopify/Location/1', isActive: true, fulfillsOnlineOrders: true } }];
@@ -64,6 +65,7 @@ test('mail retries reuse the exact message and provider key after a post-send fa
   const startedAt = (await store.pool.query("SELECT payload->>'deliveryStartedAt' AS started_at FROM jobs WHERE id='document-mail-stable'")).rows[0].started_at;
   assert.ok(Number.isFinite(Date.parse(startedAt)));
   await store.pool.query("UPDATE jobs SET run_at=now() WHERE id='document-mail-stable'");
+  await store.set('uk', 'commerce-documents-uk', { settings: { seller, delivery: { channel: 'manual', subject: 'Template changed after the first attempt' } } });
   assert.equal((await runner()).results[0].status, 'done');
   assert.equal((await store.pool.query("SELECT payload->>'deliveryStartedAt' AS started_at FROM jobs WHERE id='document-mail-stable'")).rows[0].started_at, startedAt);
   assert.equal(requests.length, 2);
@@ -136,4 +138,84 @@ test('a mail attempt older than the safe provider window never calls the provide
   assert.equal(requests, 0);
   assert.equal(result.results[0].errorCode, 'DELIVERY_WINDOW_EXPIRED');
   assert.equal((await store.pool.query("SELECT payload->>'deliveryStartedAt' AS started_at FROM jobs WHERE id='expired-delivery-window'")).rows[0].started_at, startedAt);
+});
+
+test('native restock handoff honors consent and never records Flow acceptance as email delivery', async t => {
+  const { store, shopify } = await fixture(t);
+  const handle = 'commerce-suite-restock-ready';
+  await store.set('uk', 'commerce-restock-uk', { automatic: true, languageMode: 'customer', fallbackLanguage: 'de', delivery: { channel: 'shopify_flow' } });
+  await store.set('uk', `flow-lifecycle:${handle}`, { enabled: true, updatedAt: new Date().toISOString() });
+  await store.upsert('products', 'uk', variantId, product());
+  const row = await store.subscribe('uk', { email: 'emma@example.com', variantId, market: 'GB', language: 'fr-FR', marketingConsent: true });
+  const events = [];
+  shopify.flowTriggerReceive = async (shop, trigger, payload) => { events.push({ shop, trigger, payload }); return { accepted: true }; };
+  await store.enqueue('uk', 'restock-email', { subscriptionId: row.id, variantId, market: 'GB', cycleId: 'native-cycle' }, 'native-restock');
+  const result = await createJobRunner({ config: { ...config, flowRestockTriggerHandle: handle }, store, shopify, fetchImpl: () => { throw new Error('Resend must not receive native events'); } })();
+  assert.equal(result.results[0].result.flowAccepted, true);
+  assert.equal(result.results[0].result.deliveryConfirmed, false);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].payload.Language, 'fr-FR');
+  assert.equal(events[0].payload['Event id'], 'native-restock');
+  assert.match(events[0].payload['Product link'], /variant=123/);
+  const after = await store.subscription('uk', row.id);
+  assert.equal(after.active, true);
+  assert.equal(after.data.status, 'flow_submitted');
+  assert.equal(after.data.notifiedAt, undefined);
+  assert.equal((await store.pool.query("SELECT count(*)::int AS count FROM audit_log WHERE action='restock.email_accepted'")).rows[0].count, 0);
+});
+
+test('native marketing channel never upgrades a one-product notification to marketing consent', async t => {
+  const { store, shopify } = await fixture(t);
+  await store.set('uk', 'commerce-restock-uk', { automatic: true, delivery: { channel: 'shopify_flow' } });
+  const row = await store.subscribe('uk', { email: 'emma@example.com', variantId, market: 'GB', language: 'en', marketingConsent: false });
+  let calls = 0; shopify.flowTriggerReceive = async () => { calls++; return { accepted: true }; };
+  await store.enqueue('uk', 'restock-email', { subscriptionId: row.id, variantId, market: 'GB', cycleId: 'no-consent-cycle' }, 'no-native-consent');
+  const result = await createJobRunner({ config: { ...config, flowRestockTriggerHandle: 'commerce-suite-restock-ready' }, store, shopify })();
+  assert.equal(result.results[0].result.skipped, 'marketing_consent_required');
+  assert.equal(calls, 0);
+  const after = await store.subscription('uk', row.id);
+  assert.equal(after.active, true); assert.equal(after.data.marketingConsent, false);
+  assert.equal(after.data.blockedReason, 'marketing_consent_required');
+});
+
+test('uncertain native acceptance requires review and never dispatches the same event on retry', async t => {
+  const { store, shopify } = await fixture(t);
+  const handle = 'commerce-suite-restock-ready';
+  await store.set('uk', 'commerce-restock-uk', { automatic: true, delivery: { channel: 'shopify_flow' } });
+  await store.set('uk', `flow-lifecycle:${handle}`, { enabled: true });
+  await store.upsert('products', 'uk', variantId, product());
+  const row = await store.subscribe('uk', { email: 'emma@example.com', variantId, market: 'GB', language: 'de', marketingConsent: true });
+  let calls = 0; shopify.flowTriggerReceive = async () => { calls++; throw Object.assign(new Error('Uncertain response'), { code: 'FLOW_DELIVERY_UNCERTAIN' }); };
+  await store.enqueue('uk', 'restock-email', { subscriptionId: row.id, variantId, market: 'GB', cycleId: 'uncertain-cycle' }, 'uncertain-native');
+  const runner = createJobRunner({ config: { ...config, flowRestockTriggerHandle: handle }, store, shopify });
+  assert.equal((await runner()).results[0].status, 'review_required');
+  assert.equal((await store.pool.query("SELECT status FROM jobs WHERE id='uncertain-native'")).rows[0].status, 'failed');
+  await store.pool.query("UPDATE jobs SET status='pending',attempts=0,run_at=now() WHERE id='uncertain-native'");
+  assert.equal((await runner()).results[0].status, 'review_required');
+  assert.equal(calls, 1);
+});
+
+test('document Flow acceptance survives an audit crash without duplicate event or changing the issued document', async t => {
+  const { store, shopify } = await fixture(t);
+  const handle = 'commerce-suite-document-ready';
+  await store.set('uk', 'commerce-documents-uk', { settings: { seller, delivery: { channel: 'shopify_flow' } } });
+  await store.set('uk', `flow-lifecycle:${handle}`, { enabled: true });
+  const doc = await store.createDocument('uk', 'invoice:native', 'invoice', number => createInvoiceSnapshot({ order: canonical(), settings: { seller }, number }));
+  const original = structuredClone(doc.snapshot);
+  const events = []; shopify.flowTriggerReceive = async (shop, trigger, payload) => { events.push(payload); return { accepted: true }; };
+  const audit = store.audit.bind(store); let crash = true;
+  store.audit = async (...args) => { if (args[1] === 'document.flow_submitted' && crash) { crash = false; throw new Error('Process failure after confirmed native acceptance'); } return audit(...args); };
+  await store.enqueue('uk', 'document-email', { documentId: doc.id, to: 'emma@example.com', channel: 'shopify_flow' }, 'native-document');
+  const runner = createJobRunner({ config: { ...config, flowDocumentTriggerHandle: handle }, store, shopify });
+  assert.equal((await runner()).results[0].status, 'retry_or_failed');
+  await store.pool.query("UPDATE jobs SET run_at=now() WHERE id='native-document'");
+  await store.set('uk', `flow-lifecycle:${handle}`, { enabled: false });
+  assert.equal((await runner()).results[0].result.deliveryConfirmed, false);
+  assert.equal(events.length, 1);
+  const link = new URL(events[0]['Document link']);
+  assert.equal(link.pathname, `/public/documents/uk/${doc.id}`);
+  const grant = verifyToken(link.searchParams.get('token'), config.authSecret);
+  assert.equal(grant.purpose, 'document-download'); assert.equal(grant.documentId, doc.id);
+  assert.equal(grant.exp - grant.iat, 7 * 86400);
+  assert.deepEqual((await store.document('uk', doc.id)).snapshot, original);
 });

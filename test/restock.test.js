@@ -112,3 +112,42 @@ test('German language and shop-domain product URLs are generated without headlin
   assert.match(message.text, /https:\/\/shop\.example\/products\/training-bench\?variant=123/);
   assert.match(message.html, /lang="de-DE"/);
 });
+
+test('custom restock templates interpolate safely and retain mandatory stock and unsubscribe notices', () => {
+  const message = renderRestockEmail({
+    subscription: { ...subscription(), language: 'fr-FR' },
+    product: { title: 'Rack <script>alert(1)</script>', variantTitle: 'Black & grey', handle: 'rack' },
+    shop: { name: 'Original store', domain: 'shop.example' },
+    unsubscribeUrl: 'https://app.example/unsubscribe?token=example',
+    settings: { senderName: 'RitFit <Store>', languageMode: 'customer', fallbackLanguage: 'de', template: { subject: '{{shop_name}}: {{product_title}}', heading: '{{product_title}} is available', body: 'Requested variant: {{variant_title}}\nBuy here: {{product_url}}', buttonText: 'View {{variant_title}}', accentColor: '#124589' } },
+  });
+  assert.match(message.subject, /^RitFit <Store>:/);
+  assert.doesNotMatch(message.html, /<script>|<Store>/);
+  assert.match(message.html, /&lt;script&gt;/);
+  assert.match(message.html, /RitFit &lt;Store&gt;/);
+  assert.match(message.html, /background:#124589/);
+  assert.match(message.html, /variant=123/);
+  assert.match(message.html, /<br>/);
+  assert.match(message.text, /ne réserve aucun stock/);
+  assert.match(message.text, /demandé une alerte/);
+  assert.match(message.html, /unsubscribe\?token=example/);
+  assert.match(message.html, /lang="fr-FR"/);
+});
+
+test('customer stock-alert language uses a German fallback without changing the subscription', () => {
+  const source = subscription(); delete source.language;
+  const args = { subscription: source, product: { title: 'Rack', url: 'https://shop.example/products/rack' }, shop: { name: 'Example Shop' }, unsubscribeUrl: 'https://app.example/unsubscribe?token=x' };
+  const fallback = renderRestockEmail({ ...args, settings: { languageMode: 'customer', fallbackLanguage: 'de' } });
+  assert.match(fallback.subject, /^Wieder auf Lager:/);
+  assert.match(fallback.html, /lang="de"/);
+  assert.equal(source.language, undefined);
+  const fixed = renderRestockEmail({ ...args, subscription: subscription(), settings: { languageMode: 'fixed', language: 'fr', fallbackLanguage: 'de' } });
+  assert.match(fixed.subject, /^De nouveau en stock:/);
+});
+
+test('restock template headers and unsupported placeholders cannot enter a message', () => {
+  const args = { subscription: subscription(), product: { title: 'Rack', url: 'https://shop.example/products/rack' }, shop: { name: 'Example Shop' }, unsubscribeUrl: 'https://app.example/unsubscribe?token=x' };
+  assert.throws(() => renderRestockEmail({ ...args, settings: { template: { subject: 'Stock\r\nBcc: other@example.com' } } }), /line|header|subject/i);
+  assert.throws(() => renderRestockEmail({ ...args, settings: { template: { body: '{{customer_email}}' } } }), /token|variable|placeholder/i);
+  assert.throws(() => renderRestockEmail({ ...args, settings: { template: { accentColor: 'red; background:url(javascript:alert(1))' } } }), /color/i);
+});

@@ -140,7 +140,7 @@ export function orderFromWebhook(payload) {
     id: orderId, name: clean(payload.name ?? `#${orderId}`, 200), currency: code, shopCurrency,
     issuedAt: date(payload.processed_at ?? payload.created_at, 'Order timestamp'), taxesIncluded: payload.taxes_included,
     customer: customer(payload), lineItems, shippingMinor, shippingTaxMinor, totalMinor,
-    customerLocale: clean(payload.customer_locale ?? 'en', 30),
+    customerLocale: clean(payload.customer_locale ?? '', 30) || null,
   };
 }
 
