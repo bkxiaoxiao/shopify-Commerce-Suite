@@ -206,7 +206,8 @@ export function createApplication({config,store,shopify,runJobs}={}){
       }
       if(req.method!=='GET'&&req.method!=='HEAD')fail(405,'不支持此请求方法');
       let decoded;try{decoded=decodeURIComponent(path);}catch{fail(400,'Invalid path');}
-      const file=resolve(uiRoot,decoded==='/'?'index.html':`.${decoded}`);
+      const appPage=decoded==='/'||/^\/(?:overview|shipping|bundles|documents|restock|analytics|settings|storefront)$/.test(decoded);
+      const file=resolve(uiRoot,appPage?'index.html':`.${decoded}`);
       if(!file.startsWith(uiRoot+sep)||!['.html','.js','.css','.svg'].includes(extname(file))||file.endsWith('package.json')||(config.production&&(file.includes('standalone')||file.includes('screenshots'))))fail(404,'文件不存在');
       let content;try{content=await readFile(file);}catch{fail(404,'文件不存在');}
       if(extname(file)==='.html'&&file.endsWith('index.html')){

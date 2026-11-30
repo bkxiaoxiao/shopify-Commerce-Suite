@@ -1,4 +1,15 @@
 /** Cloud transport/cache; without runtime-config.js the original offline UI works. */
+import { t, translateError, registerTranslations } from './i18n.js';
+
+registerTranslations({
+  '此功能需要连接应用服务器': 'Connect to the app server to use this feature.',
+  '此配置已被其他会话修改，已重新加载。请检查后再保存。': 'This setting changed in another session and has been reloaded. Review it before saving again.',
+  '请求失败（{status}）': 'Request failed ({status}).',
+  '服务器返回了无效的初始化数据': 'The server returned invalid initialization data.',
+  '请先配置或选择店铺': 'Configure or select a store first.',
+  '服务器未确认配置版本': 'The server did not confirm the saved configuration version.',
+});
+
 export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dependencies = {}) {
   const cloud = Boolean(config && ['production', 'demo'].includes(config.mode));
   const fetcher = dependencies.fetch || globalThis.fetch?.bind(globalThis);
@@ -33,7 +44,7 @@ export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dep
   const emit = (type, details = {}) => listeners.forEach((listener) => listener({ type, pending, ...details }));
 
   async function api(path, options = {}) {
-    if (!cloud) throw Object.assign(new Error('此功能需要连接应用服务器'), { status: 503 });
+    if (!cloud) throw Object.assign(new Error(t('此功能需要连接应用服务器')), { status: 503 });
     if (typeof path !== 'string' || !path.startsWith('/api/') || path.startsWith('//') || path.includes('\\')) throw new Error('Only same-origin API paths are allowed');
     const headers = new Headers(options.headers || {});
     headers.set('Accept', 'application/json');
@@ -50,8 +61,8 @@ export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dep
       payload = contentType.includes('application/json') ? await response.json() : null;
     }
     if (!response.ok) {
-      const message = response.status === 409 ? '此配置已被其他会话修改，已重新加载。请检查后再保存。'
-        : typeof payload?.error === 'string' ? payload.error : typeof payload?.message === 'string' ? payload.message : `请求失败（${response.status}）`;
+      const message = response.status === 409 ? t('此配置已被其他会话修改，已重新加载。请检查后再保存。')
+        : typeof payload?.error === 'string' ? translateError(payload.error) : typeof payload?.message === 'string' ? translateError(payload.message) : t('请求失败（{status}）', { status: response.status });
       const error = Object.assign(new Error(message), { status: response.status });
       if (response.status === 401) { authenticated = false; emit('unauthorized'); }
       throw error;
@@ -61,7 +72,7 @@ export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dep
 
   async function load(storeId) {
     const payload = await api(`/api/bootstrap${storeId ? `?store=${encodeURIComponent(storeId)}` : ''}`);
-    if (!payload || typeof payload !== 'object') throw new Error('服务器返回了无效的初始化数据');
+    if (!payload || typeof payload !== 'object') throw new Error(t('服务器返回了无效的初始化数据'));
     if (Array.isArray(payload.stores)) stores = payload.stores;
     if (['production', 'demo'].includes(payload.mode)) mode = payload.mode;
     const target = storeId || stores[0]?.id || null;
@@ -101,7 +112,7 @@ export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dep
 
   function persist(key, value) {
     if (!cloud) { storage?.setItem(`cs-${key}`, JSON.stringify(value)); return value; }
-    if (!selected) throw new Error('请先配置或选择店铺');
+    if (!selected) throw new Error(t('请先配置或选择店铺'));
     const storeId = selected;
     const identity = `${storeId}\0${key}`;
     const epoch = epochs.get(storeId) || 0;
@@ -117,7 +128,7 @@ export function createRuntime(config = globalThis.window?.__CLOUD_RUNTIME__, dep
         const response = await api(`/api/state/${encodeURIComponent(storeId)}/${encodeURIComponent(key)}`, {
           method: 'PUT', body: { value: snapshot, revision: confirmed.get(identity)?.revision ?? 0 },
         });
-        if (!Number.isSafeInteger(response?.revision)) throw new Error('服务器未确认配置版本');
+        if (!Number.isSafeInteger(response?.revision)) throw new Error(t('服务器未确认配置版本'));
         confirmed.set(identity, { value: clone(snapshot), revision: response.revision });
         if (cache.get(key)?.sequence === ownSequence) cache.set(key, { value: clone(snapshot), revision: response.revision, sequence: ownSequence });
       } catch (error) {

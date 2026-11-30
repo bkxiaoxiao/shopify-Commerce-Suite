@@ -1,0 +1,388 @@
+// UI language is a browser preference; it never changes store or document language.
+const STORAGE_KEY = 'commerce-suite-language';
+const translations = Object.assign(Object.create(null), {
+  "尚未同步": "Not synced yet",
+  "尚未连接 Shopify。可以保存配置；商品与库存数据将在授权并同步后显示；付款订单由 Shopify Webhook 接收。": "Shopify is not connected. You can save settings now; products and inventory appear after connection and sync. Paid orders arrive through Shopify webhooks.",
+  "配置按店铺独立保存。": "Settings are saved separately for each store.",
+  "Shopify 已授权 · 最近同步：{time}": "Shopify connected · Last sync: {time}",
+  "已同步商品": "Synced variants",
+  "来自最近一次 Shopify 同步": "From the latest Shopify sync",
+  "已生成单据": "Documents created",
+  "已保存的真实单据": "Saved documents",
+  "有效补货订阅": "Active stock alerts",
+  "当前店铺的订阅记录": "Subscriptions for this store",
+  "待处理任务": "Pending jobs",
+  "{count} 个任务失败": "{count} failed jobs",
+  "效果分析": "Analytics",
+  "运营总览": "Overview",
+  "当前店铺": "Current store",
+  "仅显示已记录的数据，成交归因等待真实事件同步。": "Recorded activity only. Sales attribution awaits verified purchase events.",
+  "查看商品同步、单据、补货订阅与后台任务。": "Track catalog sync, documents, stock alerts and background jobs.",
+  "刷新数据": "Refresh data",
+  "订单归因": "Order attribution",
+  "已记录关联销售额：": "Recorded attributed sales: ",
+  "<p class=\"muted\">尚无可验证的成交归因数据。配置保存、组件展示、邮件任务创建均不等于已完成购买。</p>": "<p class=\"muted\">No verified purchase attribution yet. Saving settings, displaying a widget or queuing an email does not confirm a purchase.</p>",
+  "运费管理": "Shipping",
+  "配置地区、邮编与重量费率": "Set region, postcode and weight-based rates",
+  "搭配销售": "Bundles",
+  "基于真实 SKU 配置搭配组合": "Build bundles with your store's SKUs",
+  "发票与单据": "Invoices & documents",
+  "创建报价并下载真实 PDF": "Create quotes and download PDF documents",
+  "补货提醒": "Stock alerts",
+  "管理订阅名单和通知任务": "Manage subscriptions and notification jobs",
+  "打开模块": "Open module",
+  "最近后台任务": "Recent background jobs",
+  "最近订单": "Recent orders",
+  "任务": "Job",
+  "状态": "Status",
+  "时间": "Time",
+  "等待处理": "Pending",
+  "暂无后台任务": "No background jobs yet",
+  "订单": "Order",
+  "金额": "Amount",
+  "等待 Shopify 付款订单事件，暂无可展示的真实订单": "No orders yet. Waiting for Shopify paid-order events.",
+  "配置国家、邮编和重量费率；通过真实报价接口验证。": "Set country, postcode and weight-based rates, then check them with the shipping calculator.",
+  "新建规则": "New rule",
+  "运费试算": "Calculate shipping",
+  "注册结账运费": "Register checkout shipping",
+  "规则名称": "Rule name",
+  "目的地": "Destination",
+  "类型 / 重量": "Type / weight",
+  "费用": "Rate",
+  "操作": "Actions",
+  "按国家覆盖": "Country-wide",
+  "已启用配置": "Enabled",
+  "已暂停": "Paused",
+  "编辑": "Edit",
+  "暂停": "Pause",
+  "启用": "Enable",
+  "尚无配送规则。请新建规则，并在试算通过后注册结账运费。": "No shipping rules yet. Create and test a rule before registering checkout shipping.",
+  "结账实时运费依赖店铺 CCS 资格。规则保存与 CarrierService 注册分别执行。": "Live checkout rates require carrier-calculated shipping eligibility. Saving rules and registering the carrier service are separate actions.",
+  "使用当前店铺已同步的实际 SKU 建立组合。": "Create bundles using synced SKUs from this store.",
+  "创建 SKU 组合": "Create bundle",
+  "<div class=\"info-note mb-16\">暂无真实商品。请在设置中连接 Shopify 并同步商品后创建组合。</div>": "<div class=\"info-note mb-16\">No products yet. Connect Shopify and sync the catalog in Settings before creating bundles.</div>",
+  "组合": "Bundle",
+  "成员 SKU": "Member SKUs",
+  "优惠配置": "Discount",
+  "（配件折扣）": " (accessory discount)",
+  "已保存配置": "Saved",
+  "Plus 整组优惠": "Plus bundle discount",
+  "原生买 X 享 Y": "Native Buy X Get Y",
+  "已发布 · {type}": "Published · {type}",
+  "结账优惠已停用": "Checkout discount inactive",
+  "结账优惠尚未发布": "Checkout discount not published",
+  "暂停配置": "Pause bundle",
+  "启用配置": "Enable bundle",
+  "发布结账优惠": "Publish discount",
+  "同步停用优惠": "Deactivate discount",
+  "尚未创建商品组合。": "No bundles yet.",
+  "保存后点击“发布结账优惠”。整组折扣适用于 Shopify Plus；普通套餐可选择买 X 享 Y。发布后请用完整组合、缺件和额外商品购物车验证。": "Save the bundle, then select Publish discount. Full-bundle discounts require Shopify Plus; other plans can use Buy X Get Y. Test complete bundles, missing items and carts with additional items after publishing.",
+  "查看已生成的单据；创建报价、下载 PDF 或创建邮件发送任务。": "View documents, create quotes, download PDFs or queue document emails.",
+  "新建报价单": "New quote",
+  "编号": "Number",
+  "类型": "Type",
+  "客户": "Customer",
+  "开具时间": "Issued",
+  "发票": "Invoice",
+  "报价": "Quote",
+  "贷项通知单": "Credit note",
+  "下载 PDF": "Download PDF",
+  "发送邮件": "Send email",
+  "尚无真实单据。可以创建报价单，或连接店铺后接收付款订单事件。": "No documents yet. Create a quote or connect the store to receive paid-order events.",
+  "管理实际变体订阅；库存由 Shopify 同步，发送结果由任务状态确认。": "Manage variant subscriptions. Inventory comes from Shopify; job status confirms notification processing.",
+  "登记到货提醒": "Add stock alert",
+  "刷新状态": "Refresh status",
+  "暂停自动通知": "Pause automatic alerts",
+  "开启自动通知": "Enable automatic alerts",
+  "补货订阅": "Stock-alert subscriptions",
+  "后台任务与通知状态": "Background jobs & notifications",
+  "邮箱": "Email",
+  "商品变体": "Product variant",
+  "市场": "Market",
+  "已停用": "Inactive",
+  "有效订阅": "Active",
+  "暂无到货提醒订阅。": "No stock-alert subscriptions yet.",
+  "最近处理": "Last processed",
+  "重试任务": "Retry job",
+  "暂无通知任务；登记订阅不会立即伪称已经发信。": "No notification jobs yet. Adding a subscription does not send an email immediately.",
+  "设置与集成": "Settings & integrations",
+  "管理真实店铺授权、同步及开票信息。": "Manage store connection, catalog sync and invoice details.",
+  "尚未配置店铺域名": "Store domain not configured",
+  "已连接": "Connected",
+  "未连接": "Not connected",
+  "Shopify 授权": "Shopify connection",
+  "最近同步：{time}": "Last sync: {time}",
+  "重新授权": "Reconnect",
+  "连接 Shopify": "Connect Shopify",
+  "同步商品": "Sync catalog",
+  "开票主体与发件人": "Seller & sender details",
+  "先保存真实主体信息；发件域名和邮件服务仍须在部署环境配置并验证。": "Save your seller details. The sending domain and email service must also be configured and verified in the deployment environment.",
+  "公司开票主体": "Seller company name",
+  "VAT 注册号": "VAT registration number",
+  "开票主体国家代码": "Seller country code",
+  "主体/发件邮箱": "Seller / sender email",
+  "开票主体地址（每行一段）": "Seller address (one line per field)",
+  "单据语言": "Document language",
+  "付款后自动生成发票": "Automatically create invoices after payment",
+  "退款后自动生成贷项通知单": "Automatically create credit notes after refunds",
+  "自动创建发票邮件任务": "Automatically queue invoice emails",
+  "保存设置到云端": "Save settings",
+  "其他集成": "Other integrations",
+  "Google Drive、Dropbox、Mailchimp、评价组件和外部收款尚未接入；不会用界面开关伪称授权成功。": "Google Drive, Dropbox, Mailchimp, review widgets and external payments are not connected yet.",
+  "等待配置集成": "Integration setup pending",
+  "尚未配置店铺": "No store configured",
+  "请在服务端配置允许管理的 Shopify 店铺后重新加载。": "Configure the permitted Shopify stores on the server, then reload.",
+  "店铺前台组件": "Storefront widgets",
+  "前台组件必须安装到真实 Shopify 主题后验收。": "Install storefront widgets in a Shopify theme before validating them.",
+  "<section class=\"card\"><div class=\"empty-state\">请先同步商品并完成主题扩展安装；当前不会显示虚构商品或模拟结账。</div></section>": "<section class=\"card\"><div class=\"empty-state\">Sync the catalog and install the theme extension to continue. Storefront products and checkout require a connected store.</div></section>",
+  "操作失败，请重试": "The action failed. Please try again.",
+  "编辑配送规则": "Edit shipping rule",
+  "新建配送规则": "New shipping rule",
+  "目的地国家代码（用逗号分隔）": "Destination country codes (comma-separated)",
+  "规则类型": "Rule type",
+  "重量区间固定价": "Fixed rate by weight range",
+  "固定运费": "Flat rate",
+  "满额免运费": "Free shipping threshold",
+  "偏远附加费": "Remote-area surcharge",
+  "禁运地区": "Blocked destination",
+  "重量下限 / kg（不含）": "Minimum weight / kg (exclusive)",
+  "重量上限 / kg（含）": "Maximum weight / kg (inclusive)",
+  "运费 / 店铺币种": "Shipping rate / store currency",
+  "满额门槛（仅满额规则）": "Order threshold (threshold rules only)",
+  "匹配邮编（逗号分隔，可用 E1 * / IV*；留空覆盖国家）": "Postcodes (comma-separated; E1 * / IV* supported; blank for country-wide)",
+  "排除邮编（逗号分隔）": "Excluded postcodes (comma-separated)",
+  "<p class=\"modal-description\">满额规则只有在基础重量费率覆盖购物车时才生效。英国偏远地区需配置附加费或独立费率。</p>": "<p class=\"modal-description\">Threshold rules apply only when a base weight rate covers the cart. Configure a surcharge or separate rate for remote UK areas.</p>",
+  "配送规则已保存到云端": "Shipping rule saved",
+  "请先同步至少两个可用的真实商品变体": "Sync at least two available product variants first",
+  "创建实际 SKU 组合": "Create SKU bundle",
+  "组合名称": "Bundle name",
+  "组合 SKU（至少选择两种）": "Bundle SKUs (select at least two)",
+  "优惠方式": "Discount type",
+  "整组折扣（精确生效需 Functions/Plus）": "Bundle percentage discount (Functions / Plus required)",
+  "整组固定金额减免（Plus Functions）": "Fixed amount off each bundle (Plus Functions)",
+  "购买首个 SKU，第二个 SKU 享折扣（仅两种）": "Buy the first SKU, discount the second (two SKUs only)",
+  "折扣百分比": "Discount percentage",
+  "每组固定减免额（仅固定金额）": "Amount off each bundle (fixed discounts only)",
+  "此处保存组合配置；结账优惠须通过后端真实发布并验证。": "This saves the bundle configuration. Publish and verify the checkout discount separately.",
+  "请选择至少两种不同的 SKU": "Select at least two different SKUs",
+  "原生买 X 送 Y 配置只能选择两个 SKU": "Native Buy X Get Y requires exactly two SKUs",
+  "SKU 组合配置已保存到云端": "SKU bundle saved",
+  "配置已保存到云端": "Settings saved",
+  "真实运费接口试算": "Shipping calculator",
+  "国家代码": "Country code",
+  "目的地邮编": "Destination postcode",
+  "总重量 / kg": "Total weight / kg",
+  "商品总额 / 店铺币种": "Merchandise total / store currency",
+  "试算将调用服务端规则引擎。": "The calculator uses your server-side shipping rules.",
+  "运费试算结果": "Shipping calculation results",
+  "<p>没有可用运费。请检查邮编、重量区间、禁运和偏远规则。</p>": "<p>No rates are available. Check the postcode, weight ranges, blocked destinations and remote-area rules.</p>",
+  "CarrierService 注册请求已成功完成，请在 Shopify 配送区域核验": "Carrier service registered. Verify it in your Shopify shipping zones.",
+  "自动补货通知配置已开启；后台将核验库存与邮件服务": "Automatic stock alerts enabled. Inventory and email availability will be checked before sending.",
+  "自动补货通知已暂停": "Automatic stock alerts paused",
+  "结账优惠发布/停用请求已完成，请在 Shopify 后台核验": "Discount update completed. Verify the result in Shopify admin.",
+  "创建真实报价单": "Create quote",
+  "客户名称": "Customer name",
+  "客户邮箱": "Customer email",
+  "商品或服务名称": "Product or service name",
+  "数量": "Quantity",
+  "未税单价 / 店铺币种": "Unit price excluding tax / store currency",
+  "VAT 税率 / %": "VAT rate / %",
+  "将创建真实报价文档；税率由你确认，系统不会据此申报税款。": "This creates a saved quote. Confirm the tax rate yourself; the app does not file tax returns.",
+  "报价单已创建，可以下载 PDF": "Quote created. You can now download the PDF.",
+  "PDF 已下载": "PDF downloaded",
+  "创建单据邮件任务": "Queue document email",
+  "收件人邮箱": "Recipient email",
+  "<p class=\"modal-description\">确认后交给后台邮件任务处理；任务创建不代表已送达。</p>": "<p class=\"modal-description\">Confirmation queues a background email job. A queued job does not confirm delivery.</p>",
+  "邮件任务已创建：{id}": "Email job queued: {id}",
+  "订阅者邮箱": "Subscriber email",
+  "市场 / 国家代码": "Market / country code",
+  "通知语言": "Notification language",
+  "已另行取得营销邮件同意（可选）": "Separate marketing email consent obtained (optional)",
+  "到货提醒订阅已登记": "Stock-alert subscription added",
+  "重试任务已提交{id}": "Retry queued{id}",
+  "同步任务已创建：{id}，请刷新查看状态": "Catalog sync queued: {id}. Refresh to check progress.",
+  "Shopify 店铺已连接，商品同步任务已创建，请刷新查看状态": "Shopify connected and catalog sync queued. Refresh to check progress.",
+  "服务器返回了无效的 Shopify 授权启动地址": "The server returned an invalid Shopify authorization URL",
+  "店铺设置已保存到云端": "Store settings saved",
+  "sync": {
+    "en": "Catalog sync",
+    "zh": "商品同步"
+  },
+  "webhook": {
+    "en": "Webhook event",
+    "zh": "Webhook 事件"
+  },
+  "document-email": {
+    "en": "Document email",
+    "zh": "单据邮件"
+  },
+  "restock-email": {
+    "en": "Stock-alert email",
+    "zh": "补货通知邮件"
+  },
+  "restock-scan": {
+    "en": "Stock check",
+    "zh": "库存核验"
+  },
+  "pending": {
+    "en": "Pending",
+    "zh": "待处理"
+  },
+  "queued": {
+    "en": "Queued",
+    "zh": "已排队"
+  },
+  "running": {
+    "en": "Running",
+    "zh": "运行中"
+  },
+  "processing": {
+    "en": "Processing",
+    "zh": "处理中"
+  },
+  "retry": {
+    "en": "Retry pending",
+    "zh": "等待重试"
+  },
+  "done": {
+    "en": "Completed",
+    "zh": "已完成"
+  },
+  "failed": {
+    "en": "Failed",
+    "zh": "失败"
+  },
+  "cancelled": {
+    "en": "Cancelled",
+    "zh": "已取消"
+  },
+  "waiting": {
+    "en": "Waiting",
+    "zh": "等待中"
+  },
+  "subscribed": {
+    "en": "Subscribed",
+    "zh": "已订阅"
+  },
+  "请求内容过大": "The request is too large",
+  "请使用 application/json": "Use application/json for this request",
+  "JSON 格式错误": "Invalid JSON format",
+  "无效标识": "Invalid identifier",
+  "邮箱格式错误": "Enter a valid email address",
+  "请先连接 Shopify 店铺": "Connect your Shopify store first",
+  "不支持此演示配置": "This demo setting is not supported",
+  "组合必须选择实际 Shopify 变体": "Select actual Shopify variants for the bundle",
+  "只能修改单据设置，已签发单据不可改写": "Only document settings can be changed. Issued documents cannot be overwritten.",
+  "单据设置无效": "Invalid document settings",
+  "开票主体及地址格式错误": "Check the seller name and address format",
+  "单据语言格式错误": "Invalid document language",
+  "只能修改补货通知设置，订阅记录由接口保存": "Only stock-alert settings can be changed here. Use the subscription form to save subscriptions.",
+  "模块开关必须为布尔值": "The module switch must be true or false",
+  "套餐能力配置无效": "Invalid plan capability settings",
+  "不支持修改此配置项": "This setting cannot be changed",
+  "市场必须为 ISO 国家代码": "Use a two-letter ISO country code for the market",
+  "此变体尚未同步，请联系商店": "This variant has not been synced yet. Please contact the store.",
+  "提交过于频繁，请稍后重试": "Too many submissions. Please try again later.",
+  "无效代理签名或请求已过期": "Invalid proxy signature or expired request",
+  "接口不存在": "This endpoint does not exist",
+  "无效任务凭据": "Invalid job credentials",
+  "无效授权启动凭据": "Invalid authorization handoff credentials",
+  "授权启动凭据已使用或过期": "The authorization handoff was already used or has expired",
+  "无效 Webhook 签名": "Invalid webhook signature",
+  "不支持的事件或缺少事件标识": "Unsupported event or missing event identifier",
+  "无效运费回调凭据": "Invalid shipping callback credentials",
+  "无效退订链接": "Invalid unsubscribe link",
+  "不支持此请求方法": "This request method is not supported",
+  "管理员密码登录未启用，请从 Shopify 管理后台打开应用": "Password login is not enabled. Open the app from Shopify admin.",
+  "登录尝试过于频繁，请 15 分钟后重试": "Too many login attempts. Please try again in 15 minutes.",
+  "密码错误": "Incorrect password",
+  "revision 必须为非负整数": "The revision must be a non-negative integer",
+  "请先配置店铺域名": "Configure the store domain first",
+  "请使用店铺本位币进行运费测试": "Use the store currency for shipping calculations",
+  "报价币种必须与当前店铺一致": "The quote currency must match the current store",
+  "单据不存在": "Document not found",
+  "请先配置邮件服务及通过验证的发件人": "Configure an email service and a verified sender first",
+  "邮件已超出提供方的安全幂等窗口，请先核对发送记录，再通过单据发送创建新任务": "This email is outside the provider's safe retry window. Check delivery records before creating a new document email job.",
+  "仅可重试已失败任务": "Only failed jobs can be retried",
+  "组合不存在": "Bundle not found",
+  "文件不存在": "File not found",
+  "此组合已使用 Functions，请新建组合后发布不同的折扣类型": "This bundle uses Functions. Create a new bundle to publish a different discount type.",
+  "精确整组优惠需要此自用 App 安装于 Shopify Plus 店铺；普通套餐请使用买 X 享 Y 折扣": "Exact bundle discounts require this internal app to be installed on Shopify Plus. Other plans can use Buy X Get Y.",
+  "此组合已使用原生优惠，请新建组合后发布 Functions 折扣": "This bundle uses a native discount. Create a new bundle to publish a Functions discount.",
+  "当前精确折扣扩展支持 GBP/EUR，请确认店铺和规则币种": "Exact discounts currently support GBP and EUR. Check the store and rule currencies.",
+  "精确组合的市场限制请使用两个字母的国家代码": "Use two-letter country codes for bundle market restrictions",
+  "请先登录": "Please sign in",
+  "无效登录凭证": "Invalid sign-in credentials",
+  "登录已过期": "Your session has expired",
+  "当前员工尚未获授应用管理员权限": "This staff account does not have app administrator access",
+  "请求来源校验失败": "The request origin could not be verified",
+  "无权访问此店铺": "You do not have access to this store",
+  "必须为布尔值": "must be true or false"
+});
+function storedLanguage() {
+  try { const value = localStorage.getItem(STORAGE_KEY); return value === 'zh' ? 'zh' : 'en'; } catch { return 'en'; }
+}
+let language = storedLanguage();
+function updateDocumentLanguage() { if (typeof document !== 'undefined') document.documentElement.lang = language === 'zh' ? 'zh-CN' : 'en'; }
+updateDocumentLanguage();
+export function getLanguage() { return language; }
+export function locale() { return language === 'zh' ? 'zh-CN' : 'en-GB'; }
+export function setLanguage(value) {
+  const next = value === 'zh' ? 'zh' : 'en';
+  const changed = next !== language; language = next;
+  try { localStorage.setItem(STORAGE_KEY, next); } catch {}
+  updateDocumentLanguage();
+  if (changed && typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('commerce-language-change', { detail: { language: next } }));
+  return language;
+}
+export function registerTranslations(entries) {
+  for (const [key, value] of Object.entries(entries || {})) {
+    if (typeof value === 'string' || (value && typeof value === 'object' && typeof value.en === 'string' && typeof value.zh === 'string')) translations[key] = value;
+  }
+}
+export function t(source, params = {}) {
+  const key = String(source ?? '');
+  const entry = translations[key];
+  const text = typeof entry === 'object' ? entry[language] : language === 'en' && typeof entry === 'string' ? entry : key;
+  return text.replace(/\{([A-Za-z_][A-Za-z_0-9]*)\}/g, (match, name) => Object.hasOwn(params, name) ? String(params[name] ?? '') : match);
+}
+export function translateError(message) {
+  const value = String(message ?? '');
+  if (Object.hasOwn(translations, value)) return t(value);
+  const booleanError = value.match(/^([A-Za-z][A-Za-z0-9]*) 必须为布尔值$/);
+  if (booleanError && language === 'en') return `${booleanError[1]} must be true or false`;
+  const missingScopes = value.match(/^Shopify 安装缺少所需权限：(.+)。请发布并批准相应权限后重试$/);
+  if (missingScopes && language === 'en') return `The Shopify installation is missing required scopes: ${missingScopes[1]}. Release and approve these permissions, then try again.`;
+  // Preserve details of errors the application does not recognize.
+  return value;
+}
+
+registerTranslations({
+  '服务暂时无法完成请求，请查看任务或服务日志':'The service could not complete the request. Check the job status or service logs.',
+  '演示模式不会连接真实 Shopify，请配置正式应用模式':'Demo mode cannot connect to Shopify. Configure production mode first.',
+  '此店铺尚未配置 Shopify 应用凭据':'Shopify app credentials have not been configured for this store',
+  'Shopify 组织授权失败，请确认 App 已安装到同一组织的此店铺，再重新连接':'Shopify organization authorization failed. Confirm the app is installed on this store within the same organization, then reconnect.',
+  'Shopify 授权失败，请重新连接店铺':'Shopify authorization failed. Please reconnect the store.',
+  'Shopify 授权响应格式无效，未保存此凭据':'The Shopify authorization response was invalid. No credentials were saved.',
+  'Shopify 未返回有效的限时授权，未保存此凭据':'Shopify did not return a valid expiring authorization. No credentials were saved.',
+  'Shopify 未返回可续期离线授权，未保存此凭据':'Shopify did not return a renewable offline authorization. No credentials were saved.',
+  'Shopify 未返回已批准权限，未保存授权':'Shopify did not return approved scopes. No authorization was saved.',
+  '当前应用未启用 Shopify 组织授权方式':'Shopify organization authorization is not enabled for this app',
+  '无法验证 Shopify 店铺安装授权，未保存此凭据':'The Shopify store installation could not be verified. No credentials were saved.',
+  'Shopify 安装验证响应格式无效，未保存此凭据':'The Shopify installation response was invalid. No credentials were saved.',
+  'Shopify App 安装状态尚未验证，未保存此凭据':'The Shopify app installation has not been verified. No credentials were saved.',
+  'Shopify 授权店铺与当前店铺不一致':'The authorized Shopify store does not match the current store',
+  'Shopify 店铺币种与当前配置不一致，请核对后重试':'The Shopify store currency does not match this configuration. Check it and try again.',
+  '无法验证 Shopify 安装权限，未保存此凭据':'The Shopify installation scopes could not be verified. No credentials were saved.',
+  '演示模式不会调用真实 Shopify':'Shopify API calls are disabled in demo mode',
+  '请先完成 Shopify 店铺授权':'Authorize the Shopify store first',
+  'Shopify 授权已到期，请重新连接':'Shopify authorization has expired. Please reconnect.',
+  'Shopify API 请求失败':'The Shopify API request failed',
+  'Shopify 暂时限流':'Shopify is temporarily rate limiting requests',
+  '请先连接店铺':'Connect the store first',
+  '补货通知需要配置 Storefront API token 以核验市场可售状态':'Configure a Storefront API token to verify market availability for stock alerts',
+  '无法核验商品在此市场的可售状态':'Product availability in this market could not be verified',
+  'Storefront API 市场校验失败':'Storefront API market verification failed',
+  '金额必须为最多两位小数的非负数':'Enter a non-negative amount with at most two decimal places',
+  '金额超出范围':'The amount exceeds the supported range'
+});

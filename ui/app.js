@@ -4,6 +4,92 @@ import { renderDocuments, bindDocuments } from './modules/documents.js';
 import { renderRestock, bindRestock } from './modules/restock.js';
 import { runtime } from './runtime.js';
 import { renderProductionPage, bindProductionPage } from './production.js';
+import { t, getLanguage, setLanguage, locale, translateError, registerTranslations } from './i18n.js';
+
+registerTranslations({
+  "运营总览": "Overview",
+  "运费管理": "Shipping",
+  "搭配销售": "Bundles",
+  "发票与单据": "Documents",
+  "补货提醒": "Restock alerts",
+  "效果分析": "Analytics",
+  "设置与集成": "Settings",
+  "店铺前台预览": "Storefront preview",
+  "界面语言": "Interface language",
+  "应用导航": "App navigation",
+  "Commerce Suite 首页": "Commerce Suite home",
+  "商店运营工作台": "Store operations workspace",
+  "工作空间": "Workspace",
+  "管理": "Manage",
+  "英国旗舰店": "UK store",
+  "欧洲旗舰店": "EU store",
+  "交互原型 · 演示数据": "Interactive preview · Demo data",
+  "搜索功能、规则、单据": "Search features, rules, documents",
+  "帮助中心": "Help centre",
+  "通知，2条未读": "Notifications, 2 unread",
+  "当前用户 Jack": "Current user Jack",
+  "打开导航": "Open navigation",
+  "使用指南": "User guide",
+  "统一管理，独立运行": "One workspace, separate stores",
+  "2 个店铺已就绪": "2 stores ready",
+  "关闭弹窗": "Close dialog",
+  "取消": "Cancel",
+  "关闭": "Close",
+  "保存设置": "Save settings",
+  "请检查输入后重试": "Check your input and try again",
+  "更改正在保存到云端…": "Saving changes to the cloud…",
+  "正在保存…": "Saving…",
+  "已保存到云端": "Saved to the cloud",
+  "保存失败": "Save failed",
+  "保存失败：{message}": "Save failed: {message}",
+  "当前店铺已连接": "Current store connected",
+  "等待店铺授权": "Awaiting store authorization",
+  "{count} 个店铺 · 独立配置": "{count} store(s) · Separate settings",
+  "尚未配置店铺": "No store configured",
+  "正式应用": "Production app",
+  "云端演示 · 重启清空": "Cloud demo · Cleared on restart",
+  "已连接云端": "Connected to cloud",
+  "查看真实后台任务": "View background jobs",
+  "管理员会话": "Administrator session",
+  "当前会话可管理服务端授权范围内的公司店铺。更改保存到云端；店铺数据和配置独立。": "This session can manage authorized company stores. Changes are saved in the cloud; each store keeps separate data and settings.",
+  "退出登录": "Sign out",
+  "已切换至{store}": "Switched to {store}",
+  "店铺": "store",
+  "快速查找": "Quick search",
+  "输入功能名称，例如：运费、发票…": "Search features, such as shipping or invoices…",
+  "打开页面": "Open page",
+  "请刷新数据后重试。": "Refresh the data and try again.",
+  "当前页面未能加载：{message}": "This page could not be loaded: {message}",
+  "Commerce Suite 使用说明": "Commerce Suite guide",
+  "按店铺管理运费、SKU 搭配、单据与补货订阅。先在设置中连接 Shopify 并同步商品，再配置运营规则。付款订单由 Shopify Webhook 接收。": "Manage shipping, SKU bundles, documents, and restock subscriptions per store. Connect Shopify and sync products in Settings, then configure your business rules. Paid orders arrive through Shopify webhooks.",
+  "当前显示真实服务端数据。配置保存、任务创建、任务处理和最终送达分别确认；尚未配置的集成不会被标为已连接。": "This workspace shows live server data. Saved settings, queued jobs, processed jobs, and final delivery have separate statuses. Unconfigured integrations remain disconnected.",
+  "当前为云端演示模式。更改保存到服务端演示存储，重启后清空；展示指标属于演示数据。": "This is a cloud demo. Changes are saved in demo storage and cleared on restart; displayed metrics are sample data.",
+  "后台任务": "Background jobs",
+  "暂无真实后台任务。": "No background jobs yet.",
+  "等待处理": "Pending",
+  "处理中": "Running",
+  "已完成": "Completed",
+  "失败": "Failed",
+  "已取消": "Cancelled",
+  "商品同步": "Product sync",
+  "补货扫描": "Restock scan",
+  "补货邮件": "Restock email",
+  "单据邮件": "Document email",
+  "店铺事件": "Store event",
+  "登录运营工作台": "Sign in to your workspace",
+  "使用部署时配置的管理员密码。店铺授权与数据同步将在登录后进行。": "Use the administrator password configured for this deployment. Store connection and data sync are available after signing in.",
+  "管理员密码": "Administrator password",
+  "登录": "Sign in",
+  "正在登录…": "Signing in…",
+  "密码不正确或会话未获授权，请重试。": "The password is incorrect or this session is not authorized. Try again.",
+  "正在连接工作台…": "Connecting to your workspace…",
+  "正在读取服务端店铺配置与登录状态。": "Loading store settings and sign-in status.",
+  "暂时无法连接工作台": "Unable to connect to your workspace",
+  "重试连接": "Retry connection",
+  "跳到主要内容": "Skip to main content",
+  "工作空间成员": "Workspace members",
+  "工作空间管理员": "Workspace administrator"
+});
 
 const paths={
  home:'<path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1z"/>',
@@ -42,25 +128,90 @@ const $=(s,root=document)=>root.querySelector(s);
 const $$=(s,root=document)=>[...root.querySelectorAll(s)];
 const pages={overview:'运营总览',shipping:'运费管理',bundles:'搭配销售',documents:'发票与单据',restock:'补货提醒',analytics:'效果分析',settings:'设置与集成',storefront:'店铺前台预览'};
 let store=runtime.store || '';
-let page=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'overview';
+const embedded = window.self !== window.top && new URLSearchParams(location.search).get('embedded') === '1' && Boolean(document.querySelector('meta[name="shopify-api-key"]'));
+const appRoutes = Object.keys(pages);
+function currentPage() {
+  const hash = location.hash.slice(1);
+  if (!embedded && Object.hasOwn(pages, hash)) return hash;
+  const path = location.pathname.replace(/^\/|\/$/g, '');
+  if (path && Object.hasOwn(pages, path)) return path;
+  return Object.hasOwn(pages, hash) ? hash : 'overview';
+}
+function pageUrl(next) {
+  const path = next === 'overview' ? '/' : `/${next}`;
+  const query = new URLSearchParams();
+  const current = new URLSearchParams(location.search);
+  for (const key of ['shop', 'host', 'embedded']) if (current.has(key)) query.set(key, current.get(key));
+  return `${path}${query.size ? `?${query}` : ''}`;
+}
+let page=currentPage();
+document.documentElement.classList.toggle('shopify-embedded', embedded);
+if (embedded && Object.hasOwn(pages, location.hash.slice(1))) history.replaceState({}, '', pageUrl(page));
+function nativeNavigation() {
+  if (!embedded) return;
+  let menu = document.getElementById('shopify-app-navigation');
+  if (!menu) {
+    menu = document.createElement('s-app-nav');
+    menu.id = 'shopify-app-navigation';
+    for (const key of appRoutes.filter(key => key !== 'storefront')) {
+      const link = document.createElement('s-link');
+      link.dataset.appRoute = key;
+      link.textContent = t(pages[key]);
+      link.setAttribute('href', pageUrl(key));
+      if (key === 'overview') link.setAttribute('rel', 'home');
+      link.addEventListener('click', event => { event.preventDefault(); navigate(key); });
+      menu.appendChild(link);
+    }
+    document.body.insertBefore(menu, document.getElementById('app'));
+  }
+  for (const link of menu.querySelectorAll('[data-app-route]')) link.textContent = t(pages[link.dataset.appRoute]);
+}
+function languagePicker() {
+  return `<label class="language-picker"><span class="sr-only">${t('界面语言')}</span><select class="language-select" aria-label="${t('界面语言')}" data-language-switch><option value="en" ${getLanguage() === 'en' ? 'selected' : ''}>English</option><option value="zh" ${getLanguage() === 'zh' ? 'selected' : ''}>中文</option></select></label>`;
+}
+function bindLanguagePicker() {
+  const skip = document.querySelector('.skip-link');if(skip)skip.textContent=t('跳到主要内容');
+  $$('[data-language-switch]').forEach(select => select.onchange = event => setLanguage(event.currentTarget.value));
+}
+function translateChrome(root = document.getElementById('app')) {
+  if (!root) return;
+  const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) {
+    const node = walker.currentNode;
+    if (node.parentElement?.closest('script,style,textarea,option,#page-content,#store-switcher,[data-i18n-ignore]')) continue;
+    const source = node.textContent.trim();
+    if (source) node.textContent = node.textContent.replace(source, t(source));
+  }
+  for (const element of root.querySelectorAll('[aria-label],[placeholder],[title]')) {
+    if(element.closest('#page-content,#store-switcher,[data-i18n-ignore]'))continue;
+    for (const attribute of ['aria-label', 'placeholder', 'title']) if (element.hasAttribute(attribute)) element.setAttribute(attribute, t(element.getAttribute(attribute)));
+  }
+}
+function finishShell() {
+  if (embedded) $('.sidebar')?.remove();
+  nativeNavigation();
+  bindLanguagePicker();
+  translateChrome();
+}
+
 let range='30';
 let chartTab='sales';
 let settingsTab='store';
 let toastTimer;
-const fmt=(value)=>new Intl.NumberFormat(store==='uk'?'en-GB':'de-DE',{style:'currency',currency:runtime.currentStore?.currency || (store==='uk'?'GBP':'EUR'),minimumFractionDigits:2}).format(value);
+const fmt=(value)=>new Intl.NumberFormat(locale(),{style:'currency',currency:runtime.currentStore?.currency || (store==='uk'?'GBP':'EUR'),minimumFractionDigits:2}).format(value);
 const read=(key,fallback=null)=>runtime.read(key,fallback);
 const persist=(key,value)=>runtime.persist(key,value);
 const esc=(str)=>String(str).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[c]));
 const badge=(text,tone='success')=>`<span class="badge badge-${tone}">${text}</span>`;
 const toggle=(key,enabled,label)=>`<button class="toggle" role="switch" aria-label="${label}" aria-checked="${enabled}" data-toggle="${key}"><span></span></button>`;
-function localToast(message){const region=$('#toast-region');region.innerHTML=`<div class="toast">${icon('check',16)}${esc(message)}</div>`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>region.innerHTML='',3300);}
+function localToast(message){const region=$('#toast-region');region.innerHTML=`<div class="toast">${icon('check',16)}${esc(translateError(message))}</div>`;clearTimeout(toastTimer);toastTimer=setTimeout(()=>region.innerHTML='',3300);}
 function localCloseModal(){const modal=$('#app-modal');if(modal.open)modal.close();}
-function localOpenModal(title,html,onSave){const modal=$('#app-modal');modal.innerHTML=`<div class="modal-header"><h2 id="modal-title">${esc(title)}</h2><button class="icon-button" data-modal-close aria-label="关闭弹窗">${icon('close')}</button></div><div class="modal-body">${html}</div><div class="modal-footer"><button class="button" data-modal-close>${onSave?'取消':'关闭'}</button>${onSave?'<button class="button button-primary" id="modal-save">保存设置</button>':''}</div>`;$$('[data-modal-close]',modal).forEach(x=>x.onclick=closeModal);modal.onclick=e=>{if(e.target===modal){const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal();}};const form=$('form',modal);if(onSave){const save=async()=>{if(form&&!form.reportValidity())return;try{const r=await onSave(form||$('.modal-body',modal));if(r!==false)closeModal();}catch(err){console.error(err);toast('请检查输入后重试');}};$('#modal-save',modal).onclick=save;if(form)form.onsubmit=e=>{e.preventDefault();save();};}else if(form)form.onsubmit=e=>e.preventDefault();if(!modal.open)modal.showModal();}
-const ctx=()=>({icon,toast,openModal,closeModal,store,money:fmt,persist,read,navigate,runtime,api:runtime.api,flush:runtime.flush});
+function localOpenModal(title,html,onSave){const modal=$('#app-modal');modal.innerHTML=`<div class="modal-header"><h2 id="modal-title">${esc(t(title))}</h2><button class="icon-button" data-modal-close aria-label="${t('关闭弹窗')}">${icon('close')}</button></div><div class="modal-body">${html}</div><div class="modal-footer"><button class="button" data-modal-close>${onSave?t('取消'):t('关闭')}</button>${onSave?`<button class="button button-primary" id="modal-save">${t('保存设置')}</button>`:''}</div>`;$$('[data-modal-close]',modal).forEach(x=>x.onclick=closeModal);modal.onclick=e=>{if(e.target===modal){const r=modal.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeModal();}};translateChrome($('.modal-header',modal));translateChrome($('.modal-footer',modal));const form=$('form',modal);if(onSave){const save=async()=>{if(form&&!form.reportValidity())return;try{const r=await onSave(form||$('.modal-body',modal));if(r!==false)closeModal();}catch(err){console.error(err);toast('请检查输入后重试');}};$('#modal-save',modal).onclick=save;if(form)form.onsubmit=e=>{e.preventDefault();save();};}else if(form)form.onsubmit=e=>e.preventDefault();if(!modal.open)modal.showModal();}
+const ctx=()=>({icon,toast,openModal,closeModal,store,page,money:fmt,persist,read,navigate,runtime,api:runtime.api,flush:runtime.flush,t});
 
 function offlineShell(){
  const nav=(key,name,count)=>`<button class="nav-link ${page===key?'active':''}" data-nav="${key}" ${page===key?'aria-current="page"':''}>${icon({overview:'home',shipping:'truck',bundles:'box',documents:'file',restock:'bell',analytics:'chart',settings:'settings'}[key],18)}<span>${name}</span>${count?`<span class="nav-count">${count}</span>`:''}</button>`;
- $('#app').innerHTML=`<div class="app-layout"><aside class="sidebar" aria-label="应用导航"><a href="#overview" class="brand" aria-label="Commerce Suite 首页"><span class="brand-mark"><span></span><span></span><span></span><span></span></span><span><span class="brand-title">Commerce Suite</span><span class="brand-sub" style="display:block">商店运营工作台</span></span></a><nav><div class="nav-section"><div class="nav-label">工作空间</div>${nav('overview','运营总览')}${nav('shipping','运费管理')}${nav('bundles','搭配销售')}${nav('documents','发票与单据')}${nav('restock','补货提醒','3')}</div><div class="nav-section" style="margin-top:16px"><div class="nav-label">管理</div>${nav('analytics','效果分析')}${nav('settings','设置与集成')}</div></nav><div class="sidebar-footer"><div class="workspace-card"><div class="workspace-title"><span class="connection-dot"></span> 2 个店铺已就绪</div><p>统一管理，独立运行</p></div><button class="sidebar-help" id="sidebar-help">${icon('help',16)}<span>使用指南</span><span>V 0.1</span></button></div></aside><div class="main-shell"><header class="topbar"><div class="topbar-left"><button class="icon-button mobile-menu" aria-label="打开导航" id="mobile-menu">${icon('menu')}</button><button class="store-switcher" id="store-switcher" aria-haspopup="true" aria-expanded="false"><span class="store-flag">${store==='uk'?'🇬🇧':'🇪🇺'}</span><span>${store==='uk'?'英国旗舰店':'欧洲旗舰店'}</span>${icon('chevronDown',14)}</button><div class="topbar-divider"></div><span class="demo-chip">交互原型 · 演示数据</span></div><div class="topbar-right"><button class="search-trigger" id="global-search">${icon('search',16)}<span>搜索功能、规则、单据</span><kbd>⌘ K</kbd></button><button class="icon-button help-button" id="topbar-help" aria-label="帮助中心">${icon('help',18)}</button><button class="icon-button notification-button" id="notifications" aria-label="通知，2条未读">${icon('bell',18)}<span class="notification-dot"></span></button><div class="topbar-divider"></div><button class="avatar" id="profile" aria-label="当前用户 Jack">JK</button></div></header><main id="page-content" class="page-content" tabindex="-1"></main></div></div>`;
+ $('#app').innerHTML=`<div class="app-layout"><aside class="sidebar" aria-label="应用导航"><a href="#overview" class="brand" aria-label="Commerce Suite 首页"><span class="brand-mark"><span></span><span></span><span></span><span></span></span><span><span class="brand-title">Commerce Suite</span><span class="brand-sub" style="display:block">商店运营工作台</span></span></a><nav><div class="nav-section"><div class="nav-label">工作空间</div>${nav('overview','运营总览')}${nav('shipping','运费管理')}${nav('bundles','搭配销售')}${nav('documents','发票与单据')}${nav('restock','补货提醒','3')}</div><div class="nav-section" style="margin-top:16px"><div class="nav-label">管理</div>${nav('analytics','效果分析')}${nav('settings','设置与集成')}</div></nav><div class="sidebar-footer"><div class="workspace-card"><div class="workspace-title"><span class="connection-dot"></span> 2 个店铺已就绪</div><p>统一管理，独立运行</p></div><button class="sidebar-help" id="sidebar-help">${icon('help',16)}<span>使用指南</span><span>V 0.1</span></button></div></aside><div class="main-shell"><header class="topbar"><div class="topbar-left"><button class="icon-button mobile-menu" aria-label="打开导航" id="mobile-menu">${icon('menu')}</button><button class="store-switcher" id="store-switcher" aria-haspopup="true" aria-expanded="false"><span class="store-flag">${store==='uk'?'🇬🇧':'🇪🇺'}</span><span>${store==='uk'?'英国旗舰店':'欧洲旗舰店'}</span>${icon('chevronDown',14)}</button><div class="topbar-divider"></div><span class="demo-chip">交互原型 · 演示数据</span></div><div class="topbar-right">${languagePicker()}<button class="search-trigger" id="global-search">${icon('search',16)}<span>搜索功能、规则、单据</span><kbd>⌘ K</kbd></button><button class="icon-button help-button" id="topbar-help" aria-label="帮助中心">${icon('help',18)}</button><button class="icon-button notification-button" id="notifications" aria-label="通知，2条未读">${icon('bell',18)}<span class="notification-dot"></span></button><div class="topbar-divider"></div><button class="avatar" id="profile" aria-label="当前用户 Jack">JK</button></div></header><main id="page-content" class="page-content" tabindex="-1"></main></div></div>`;
  $$('[data-nav]').forEach(el=>el.onclick=()=>navigate(el.dataset.nav));
  $('.brand').onclick=e=>{e.preventDefault();navigate('overview');};
  $('#store-switcher').onclick=storePopover;
@@ -72,11 +223,27 @@ function offlineShell(){
  $('#mobile-menu').onclick=()=>$('.sidebar').classList.toggle('open');
  renderPage();
 }
-function navigate(next){if(!Object.hasOwn(pages,next))next='overview';page=next;if(location.hash!==`#${next}`)history.pushState({},'',`#${next}`);shell();window.scrollTo({top:0,behavior:'instant'});}
-window.addEventListener('popstate',()=>{page=Object.hasOwn(pages,location.hash.slice(1))?location.hash.slice(1):'overview';shell();});
-function offlineRenderPage(){const content=$('#page-content');const c=ctx();const renderers={overview:renderOverview,shipping:renderShipping,bundles:renderBundles,documents:renderDocuments,restock:renderRestock,analytics:renderAnalytics,settings:renderSettings,storefront:renderStorefront};content.innerHTML=renderers[page](c);const binders={overview:bindOverview,shipping:bindShipping,bundles:bindBundles,documents:bindDocuments,restock:bindRestock,analytics:bindAnalytics,settings:bindSettings,storefront:bindStorefront};binders[page]?.(c);document.title=`${pages[page]} · Commerce Suite`;}
+function navigate(next){
+ if(!Object.hasOwn(pages,next))next='overview';
+ page=next;
+ const destination = embedded ? pageUrl(next) : `${location.pathname}${location.search}#${next}`;
+ if (`${location.pathname}${location.search}${location.hash}` !== destination) history.pushState({},'',destination);
+ shell();window.scrollTo({top:0,behavior:'instant'});
+}
+window.addEventListener('popstate',()=>{page=currentPage();shell();});
+window.addEventListener('hashchange',()=>{page=currentPage();shell();});
+window.addEventListener('commerce-language-change',()=>{
+ const fields = () => [...document.querySelectorAll('#page-content input,#page-content select,#page-content textarea')];
+ const identity = (input,index) => `${input.closest('form')?.id || 'page'}:${input.name || input.id || index}:${input.type || input.tagName}`;
+ const drafts = new Map(fields().filter(input=>input.type!=='file').map((input,index)=>[identity(input,index),{value:input.value,checked:input.checked}]));
+ if (runtime.enabled && !runtime.authenticated) return renderLogin();
+ shell();
+ fields().forEach((input,index)=>{const draft=drafts.get(identity(input,index));if(draft){input.value=draft.value;if('checked' in input)input.checked=draft.checked;}});
+ document.querySelector('[data-language-switch]')?.focus();
+});
+function offlineRenderPage(){const content=$('#page-content');const c=ctx();const renderers={overview:renderOverview,shipping:renderShipping,bundles:renderBundles,documents:renderDocuments,restock:renderRestock,analytics:renderAnalytics,settings:renderSettings,storefront:renderStorefront};content.innerHTML=renderers[page](c);const binders={overview:bindOverview,shipping:bindShipping,bundles:bindBundles,documents:bindDocuments,restock:bindRestock,analytics:bindAnalytics,settings:bindSettings,storefront:bindStorefront};binders[page]?.(c);document.title=`${t(pages[page])} · Commerce Suite`;}
 function offlineStorePopover(){const exists=$('.store-popover');if(exists){exists.remove();$('#store-switcher').setAttribute('aria-expanded','false');return;}$('#store-switcher').setAttribute('aria-expanded','true');const pop=document.createElement('div');pop.className='store-popover';pop.innerHTML=['uk','eu'].map(s=>`<button class="store-option" data-store="${s}"><span class="country">${s==='uk'?'🇬🇧':'🇪🇺'}</span><span>${s==='uk'?'英国旗舰店':'欧洲旗舰店'}<small>${s==='uk'?'United Kingdom · GBP':'European Union · EUR'}</small></span>${s===store?icon('check',16):''}</button>`).join('');document.body.appendChild(pop);$$('[data-store]',pop).forEach(el=>el.onclick=()=>{store=el.dataset.store;localStorage.setItem('cs-store',store);pop.remove();shell();toast(`已切换至${store==='uk'?'英国':'欧洲'}旗舰店`);});setTimeout(()=>document.addEventListener('click',function dismiss(e){if(!pop.contains(e.target)&&!$('#store-switcher')?.contains(e.target)){pop.remove();$('#store-switcher')?.setAttribute('aria-expanded','false');document.removeEventListener('click',dismiss);}}),0);}
-function searchModal(){openModal('快速查找',`<div class="search-field" style="width:100%">${icon('search')}<input id="command-search" placeholder="输入功能名称，例如：运费、发票…" autofocus></div><div class="command-list" id="command-list">${Object.entries(pages).map(([key,label])=>`<button class="command-item" data-command="${key}">${icon({overview:'home',shipping:'truck',bundles:'box',documents:'file',restock:'bell',analytics:'chart',settings:'settings',storefront:'eye'}[key])}${label}<small>打开页面</small></button>`).join('')}</div>`);$$('[data-command]').forEach(x=>x.onclick=()=>{closeModal();navigate(x.dataset.command);});$('#command-search').oninput=e=>$$('[data-command]').forEach(x=>x.hidden=!x.textContent.includes(e.target.value));$('#command-search').focus();}
+function searchModal(){openModal('快速查找',`<div class="search-field" style="width:100%">${icon('search')}<input id="command-search" placeholder="${t('输入功能名称，例如：运费、发票…')}" autofocus></div><div class="command-list" id="command-list">${Object.entries(pages).map(([key,label])=>`<button class="command-item" data-command="${key}">${icon({overview:'home',shipping:'truck',bundles:'box',documents:'file',restock:'bell',analytics:'chart',settings:'settings',storefront:'eye'}[key])}${t(label)}<small>${t('打开页面')}</small></button>`).join('')}</div>`);$$('[data-command]').forEach(x=>x.onclick=()=>{closeModal();navigate(x.dataset.command);});$('#command-search').oninput=e=>$$('[data-command]').forEach(x=>x.hidden=!x.textContent.includes(e.target.value));$('#command-search').focus();}
 document.addEventListener('keydown',e=>{if((e.metaKey||e.ctrlKey)&&e.key.toLowerCase()==='k'){e.preventDefault();searchModal();}});
 function offlineHelp(){openModal('欢迎使用 Commerce Suite',`<p class="modal-description">一处管理运费、搭配销售、发票与补货提醒。你可以通过左侧导航切换模块，也可以使用 ⌘ K 快速查找。</p><div class="info-note">${icon('info',17)}<span>当前是可交互界面原型，使用演示数据。创建规则、报价和开关设置只保存在本地浏览器；未连接真实店铺，也不会发送真实邮件。</span></div><div class="command-list"><button class="command-item" data-help-nav="shipping">${icon('truck')}试算一笔配送运费</button><button class="command-item" data-help-nav="bundles">${icon('box')}调整一组搭配优惠</button><button class="command-item" data-help-nav="documents">${icon('file')}预览一张 VAT 发票</button><button class="command-item" data-help-nav="storefront">${icon('eye')}查看顾客端整体效果</button></div>`);$$('[data-help-nav]').forEach(x=>x.onclick=()=>{closeModal();navigate(x.dataset.helpNav);});}
 function offlineNotifications(){openModal('工作空间通知',`<div class="notification-entry"><span class="activity-icon orange">${icon('truck',17)}</span><div><strong>有一项配送规则需要检查</strong><p>部分偏远邮编尚未设置重量超过 100 kg 的费率。</p><small>今天 11:18 · 英国旗舰店</small><button class="text-button" data-notification-nav="shipping" style="margin-top:8px">查看运费规则</button></div></div><div class="notification-entry"><span class="activity-icon blue">${icon('file',17)}</span><div><strong>2 份报价等待客户付款</strong><p>可以查看报价明细，并调整付款提醒设置。</p><small>今天 10:42 · 英国旗舰店</small><button class="text-button" data-notification-nav="documents" style="margin-top:8px">查看报价单据</button></div></div>`);$$('[data-notification-nav]').forEach(x=>x.onclick=()=>{closeModal();navigate(x.dataset.notificationNav);});}
@@ -116,8 +283,8 @@ function bindSettings(){ $$('[data-settings-tab]').forEach(x=>x.onclick=()=>{set
 let modalVersion = 0;
 let modalSaving = false;
 function toast(message) {
-  const savingMessage = runtime.enabled && runtime.pending && /已保存|已创建|已启用|已暂停|已更新|已开启|已复制/.test(message);
-  localToast(savingMessage ? '更改正在保存到云端…' : message);
+  const savingMessage = runtime.enabled && runtime.pending && /已保存|已创建|已启用|已暂停|已更新|已开启|已复制|\bsaved\b|\bcreated\b|\benabled\b|\bpaused\b|\bupdated\b|\bcopied\b/i.test(message);
+  localToast(savingMessage ? t('更改正在保存到云端…') : message);
 }
 function closeModal() { if (!modalSaving) localCloseModal(); }
 function openModal(title, html, onSave) {
@@ -126,7 +293,7 @@ function openModal(title, html, onSave) {
   return localOpenModal(title, html, async (form) => {
     const button = $('#modal-save');
     const label = button?.textContent;
-    if (button) { button.disabled = true; button.textContent = '正在保存…'; }
+    if (button) { button.disabled = true; button.textContent = t('正在保存…'); }
     modalSaving = true;
     try {
       const result = await onSave(form);
@@ -147,34 +314,35 @@ function renderPage() {
   const content = $('#page-content');
   if (!content) return;
   try {
-    if (runtime.production) { content.innerHTML = renderProductionPage(ctx(), page); bindProductionPage(ctx(), page); document.title = `${pages[page]} · Commerce Suite`; }
+    if (runtime.production) { content.innerHTML = renderProductionPage(ctx(), page); bindProductionPage(ctx(), page); document.title = `${t(pages[page])} · Commerce Suite`; }
     else offlineRenderPage();
   } catch (error) {
-    content.innerHTML = `<section class="card"><div class="empty-state">当前页面未能加载：${esc(error.message)}<br>请刷新数据后重试。</div></section>`;
+    content.innerHTML = `<section class="card"><div class="empty-state">${esc(t('当前页面未能加载：{message}', {message:translateError(error.message)}))}<br>${t('请刷新数据后重试。')}</div></section>`;
   }
 }
 
 function shell() {
   if (runtime.enabled && !runtime.authenticated) return renderLogin();
   offlineShell();
-  if (!runtime.enabled) return;
+  if (!runtime.enabled) { finishShell(); return; }
   const current = runtime.currentStore || {};
   const connected = runtime.data.connection?.connected === true;
   const awaiting = (runtime.data.subscriptions || []).filter((entry) => entry.active !== false).length;
   $('.workspace-title').innerHTML = `${icon(connected ? 'check' : 'info', 14)} ${connected ? '当前店铺已连接' : '等待店铺授权'}`;
-  $('.workspace-card p').textContent = `${runtime.stores.length} 个店铺 · 独立配置`;
-  $('#store-switcher').innerHTML = `<span class="store-flag">${current.country === 'GB' ? '🇬🇧' : '🇪🇺'}</span><span>${esc(current.name || '尚未配置店铺')}</span>${icon('chevronDown', 14)}`;
+  $('.workspace-card p').textContent = `${t('{count} 个店铺 · 独立配置', {count:runtime.stores.length})}`;
+  $('#store-switcher').innerHTML = `<span class="store-flag">${current.country === 'GB' ? '🇬🇧' : '🇪🇺'}</span><span>${esc(current.name || t('尚未配置店铺'))}</span>${icon('chevronDown', 14)}`;
   const chip = $('.demo-chip');
-  chip.innerHTML = `${runtime.production ? '正式应用' : '云端演示 · 重启清空'} <span id="cloud-save-status" role="status">${runtime.pending ? '正在保存…' : '已连接云端'}</span>`;
+  chip.innerHTML = `${runtime.production ? t('正式应用') : t('云端演示 · 重启清空')} <span id="cloud-save-status" role="status">${runtime.pending ? t('正在保存…') : t('已连接云端')}</span>`;
   const navCount = $('[data-nav="restock"] .nav-count');
   if (navCount) navCount.textContent = String(awaiting);
   $('#notifications').setAttribute('aria-label', '查看真实后台任务');
   $('.notification-dot')?.remove();
   $('#profile').textContent = 'AD'; $('#profile').setAttribute('aria-label', '管理员会话');
   $('#profile').onclick = () => {
-    openModal('管理员会话', `<p class="modal-description">当前会话可管理服务端授权范围内的公司店铺。更改保存到云端；店铺数据和配置独立。</p><button class="button" id="runtime-logout">退出登录</button>`);
+    openModal('管理员会话', `<p class="modal-description">${t('当前会话可管理服务端授权范围内的公司店铺。更改保存到云端；店铺数据和配置独立。')}</p><button class="button" id="runtime-logout">${t('退出登录')}</button>`);
     $('#runtime-logout').onclick = async () => { try { await runtime.logout(); localCloseModal(); } catch (error) { toast(error.message); } };
   };
+  finishShell();
 }
 
 function storePopover() {
@@ -182,11 +350,11 @@ function storePopover() {
   const exists = $('.store-popover');
   if (exists) { exists.remove(); $('#store-switcher').setAttribute('aria-expanded', 'false'); return; }
   const popover = document.createElement('div'); popover.className = 'store-popover';
-  popover.innerHTML = runtime.stores.map((item) => `<button class="store-option" data-cloud-store="${esc(item.id)}"><span class="country">${item.country === 'GB' ? '🇬🇧' : '🇪🇺'}</span><span>${esc(item.name)}<small>${esc(item.domain || '')} · ${esc(item.currency || '')}</small></span>${item.id === store ? icon('check', 16) : ''}</button>`).join('') || '<div class="empty-state">尚未配置店铺</div>';
+  popover.innerHTML = runtime.stores.map((item) => `<button class="store-option" data-cloud-store="${esc(item.id)}"><span class="country">${item.country === 'GB' ? '🇬🇧' : '🇪🇺'}</span><span>${esc(item.name)}<small>${esc(item.domain || '')} · ${esc(item.currency || '')}</small></span>${item.id === store ? icon('check', 16) : ''}</button>`).join('') || `<div class="empty-state">${t('尚未配置店铺')}</div>`;
   document.body.appendChild(popover); $('#store-switcher').setAttribute('aria-expanded', 'true');
   $$('[data-cloud-store]', popover).forEach((element) => element.onclick = async () => {
     element.disabled = true;
-    try { await runtime.hydrate(element.dataset.cloudStore); store = runtime.store; popover.remove(); shell(); toast(`已切换至${runtime.currentStore?.name || '店铺'}`); }
+    try { await runtime.hydrate(element.dataset.cloudStore); store = runtime.store; popover.remove(); shell(); toast(t('已切换至{store}', {store:runtime.currentStore?.name || t('店铺')})); }
     catch (error) { if (!error.notified) toast(error.message); element.disabled = false; }
   });
   setTimeout(() => document.addEventListener('click', function dismiss(event) {
@@ -196,44 +364,47 @@ function storePopover() {
 
 function help() {
   if (!runtime.enabled) return offlineHelp();
-  openModal('Commerce Suite 使用说明', `<p class="modal-description">按店铺管理运费、SKU 搭配、单据与补货订阅。先在设置中连接 Shopify 并同步商品，再配置运营规则。付款订单由 Shopify Webhook 接收。</p><div class="info-note">${icon('info', 17)}<span>${runtime.production ? '当前显示真实服务端数据。配置保存、任务创建、任务处理和最终送达分别确认；尚未配置的集成不会被标为已连接。' : '当前为云端演示模式。更改保存到服务端演示存储，重启后清空；展示指标属于演示数据。'}</span></div>`);
+  openModal('Commerce Suite 使用说明', `<p class="modal-description">${t('按店铺管理运费、SKU 搭配、单据与补货订阅。先在设置中连接 Shopify 并同步商品，再配置运营规则。付款订单由 Shopify Webhook 接收。')}</p><div class="info-note">${icon('info', 17)}<span>${t(runtime.production ? '当前显示真实服务端数据。配置保存、任务创建、任务处理和最终送达分别确认；尚未配置的集成不会被标为已连接。' : '当前为云端演示模式。更改保存到服务端演示存储，重启后清空；展示指标属于演示数据。')}</span></div>`);
 }
 
 function notifications() {
   if (!runtime.enabled || !runtime.production) return offlineNotifications();
   const jobs = (runtime.data.jobs || []).slice(0, 12);
-  openModal('后台任务', jobs.length ? jobs.map((job) => `<div class="notification-entry"><span class="activity-icon">${icon('clock', 17)}</span><div><strong>${esc(job.type || job.kind || job.id)}</strong><p>${esc(job.status || '等待处理')}</p></div></div>`).join('') : '<p class="modal-description">暂无真实后台任务。</p>');
+  openModal('后台任务', jobs.length ? jobs.map((job) => `<div class="notification-entry"><span class="activity-icon">${icon('clock', 17)}</span><div><strong>${esc(t({'sync':'商品同步','restock-scan':'补货扫描','restock-email':'补货邮件','document-email':'单据邮件','webhook':'店铺事件'}[job.kind] || job.type || job.kind || job.id))}</strong><p>${esc(t({'pending':'等待处理','running':'处理中','done':'已完成','failed':'失败','cancelled':'已取消'}[job.status] || job.status || '等待处理'))}</p></div></div>`).join('') : `<p class="modal-description">${t('暂无真实后台任务。')}</p>`);
 }
 
 function renderLogin(message = '') {
-  $('#app').innerHTML = `<main class="runtime-login"><section class="card runtime-login-card"><div class="brand-title">Commerce Suite</div><h1>登录运营工作台</h1><p class="page-description">使用部署时配置的管理员密码。店铺授权与数据同步将在登录后进行。</p><form id="runtime-login-form"><label class="field">管理员密码<input class="input" type="password" name="password" autocomplete="current-password" required autofocus></label><p id="runtime-login-error" class="runtime-error" role="alert">${esc(message)}</p><button class="button button-primary w-full" type="submit">登录</button></form></section></main>`;
-  document.title = '登录 · Commerce Suite';
+  $('#app').innerHTML = `<main class="runtime-login"><div class="login-language">${languagePicker()}</div><section class="card runtime-login-card"><div class="brand-title">Commerce Suite</div><h1>登录运营工作台</h1><p class="page-description">使用部署时配置的管理员密码。店铺授权与数据同步将在登录后进行。</p><form id="runtime-login-form"><label class="field">管理员密码<input class="input" type="password" name="password" autocomplete="current-password" required autofocus></label><p id="runtime-login-error" class="runtime-error" role="alert">${esc(translateError(message))}</p><button class="button button-primary w-full" type="submit">登录</button></form></section></main>`;
+  document.title = `${t('登录')} · Commerce Suite`;
+  translateChrome();bindLanguagePicker();
   $('#runtime-login-form').onsubmit = async (event) => {
     event.preventDefault(); const form = event.currentTarget; const button = $('[type="submit"]', form);
-    const password = new FormData(form).get('password'); form.reset(); button.disabled = true; button.textContent = '正在登录…';
+    const password = new FormData(form).get('password'); form.reset(); button.disabled = true; button.textContent = t('正在登录…');
     try { await runtime.login(password); store = runtime.store || ''; shell(); }
-    catch (error) { const region = $('#runtime-login-error'); if (region) region.textContent = error.status === 401 ? '密码不正确或会话未获授权，请重试。' : error.message; }
-    finally { button.disabled = false; button.textContent = '登录'; }
+    catch (error) { const region = $('#runtime-login-error'); if (region) region.textContent = error.status === 401 ? t('密码不正确或会话未获授权，请重试。') : translateError(error.message); }
+    finally { button.disabled = false; button.textContent = t('登录'); }
   };
 }
 
 async function startApplication() {
   if (!runtime.enabled) return shell();
   $('#app').innerHTML = '<main class="runtime-login"><section class="card runtime-login-card"><h1>正在连接工作台…</h1><p class="page-description">正在读取服务端店铺配置与登录状态。</p></section></main>';
+  translateChrome();
   try { await runtime.init(); store = runtime.store || ''; shell(); }
   catch (error) {
     if (error.status === 401) return renderLogin();
-    $('#app').innerHTML = `<main class="runtime-login"><section class="card runtime-login-card"><h1>暂时无法连接工作台</h1><p class="runtime-error">${esc(error.message)}</p><button class="button button-primary" id="runtime-retry">重试连接</button></section></main>`;
+    $('#app').innerHTML = `<main class="runtime-login"><section class="card runtime-login-card"><h1>暂时无法连接工作台</h1><p class="runtime-error">${esc(translateError(error.message))}</p><button class="button button-primary" id="runtime-retry">${t('重试连接')}</button></section></main>`;
+    translateChrome();
     $('#runtime-retry').onclick = startApplication;
   }
 }
 
 runtime.subscribe((event) => {
   if (event.type === 'unauthorized') renderLogin();
-  if (event.type === 'save-error') toast(`保存失败：${event.error.message}`);
+  if (event.type === 'save-error') toast(t('保存失败：{message}',{message:translateError(event.error.message)}));
   if (event.type === 'reload' && runtime.authenticated && $('#page-content')) renderPage();
   const status = $('#cloud-save-status');
-  if (status) { status.textContent = event.type === 'saving' ? '正在保存…' : event.type === 'saved' ? '已保存到云端' : event.type === 'error' ? '保存失败' : status.textContent; status.dataset.status = event.type; }
+  if (status) { status.textContent = event.type === 'saving' ? t('正在保存…') : event.type === 'saved' ? t('已保存到云端') : event.type === 'error' ? t('保存失败') : status.textContent; status.dataset.status = event.type; }
 });
 window.addEventListener('beforeunload', (event) => { if (runtime.pending) { event.preventDefault(); event.returnValue = ''; } });
 startApplication();

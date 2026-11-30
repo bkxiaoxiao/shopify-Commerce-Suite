@@ -22,11 +22,11 @@ test('successful client-credentials connection refreshes the UI without an OAuth
   });
   try {
     bindProductionPage({
-      store: 'uk',
+      store: 'uk', page: 'settings',
       api: async (path, options) => { assert.equal(path, '/api/stores/uk/connect'); assert.equal(options.method, 'POST'); return { connected: true, jobId: 'sync-client-uk' }; },
       runtime: { hydrate: async (store) => { assert.equal(store, 'uk'); actions.push('hydrate'); } },
       navigate: (page) => { assert.equal(page, 'settings'); actions.push('navigate'); },
-      toast: (message) => { assert.match(message, /已连接/); actions.push('toast'); },
+      toast: (message) => { assert.match(message, /connected|已连接/i); actions.push('toast'); },
     }, 'settings');
     assert.equal(typeof connect, 'function');
     await connect();
@@ -98,6 +98,20 @@ test('HTTP application enforces authentication, tenant boundaries and actual per
     for (const path of ['/app.js', '/runtime.js', '/production.js', '/styles.css']) assert.equal((await request(path, { authenticated: false })).status, 200, `${path} loads`);
     assert.equal((await request('/standalone.html', { authenticated: false })).status, 404);
     assert.equal((await request('/runtime-config.js', { authenticated: false })).status, 200);
+  });
+
+  await t.test('native app navigation deep links serve only known UI routes and keep API authentication', async () => {
+    for (const path of ['/shipping', '/bundles', '/documents', '/restock', '/analytics', '/settings']) {
+      const response = await request(`${path}?shop=${stores[0].domain}&embedded=1`, { authenticated: false });
+      assert.equal(response.status, 200, `${path} supports direct navigation and refresh`);
+      const html = await response.text();
+      assert.match(html, /src="\/app\.js"/);
+      assert.match(html, /href="\/styles\.css"/);
+      assert.match(html, /name="shopify-api-key" content="integration-client"/);
+    }
+    assert.equal((await request('/settings', { method: 'HEAD', authenticated: false })).status, 200);
+    for (const path of ['/unknown-module', '/settings/private', '/shipping/../../server/config.js']) assert.equal((await request(path, { authenticated: false })).status, 404, `${path} remains unavailable`);
+    assert.equal((await request('/api/bootstrap?store=uk', { authenticated: false })).status, 401);
   });
 
   await t.test('production requires login and rejects wrong origins before changing data', async () => {
