@@ -1,5 +1,16 @@
 import {randomBytes,createHash} from 'node:crypto';
 import {seal,unseal,fail,verifyOAuthHmac,safeEqual,cookies,signToken,verifyToken} from './security.js';
+import {normalizeShopifyOrderId,orderFromGraphql,orderSummaryFromGraphql} from './order-adapter.js';
+
+const ORDER_MONEY='shopMoney{amount currencyCode} presentmentMoney{amount currencyCode}';
+const ORDER_CORE='id name createdAt updatedAt currencyCode presentmentCurrencyCode customerLocale email displayFinancialStatus cancelledAt edited estimatedTaxes test refunds{id}';
+export const ORDER_SUMMARY_FIELDS=`${ORDER_CORE} billingAddress{name company firstName lastName} currentTotalPriceSet{${ORDER_MONEY}} totalRefundedSet{${ORDER_MONEY}} totalOutstandingSet{${ORDER_MONEY}}`;
+export const ORDER_INVOICE_FIELDS=`${ORDER_CORE} processedAt taxesIncluded billingAddress{name company firstName lastName address1 address2 zip city province country countryCodeV2} ${['subtotalPriceSet','totalDiscountsSet','totalTaxSet','totalPriceSet','originalTotalPriceSet','currentSubtotalPriceSet','currentTotalDiscountsSet','currentTotalTaxSet','currentTotalPriceSet','currentShippingPriceSet','totalOutstandingSet','totalRefundedSet','totalTipReceivedSet','originalTotalAdditionalFeesSet','currentTotalAdditionalFeesSet','originalTotalDutiesSet','currentTotalDutiesSet'].map(name=>`${name}{${ORDER_MONEY}}`).join(' ')}`;
+export const ORDER_LINE_FIELDS=`id title name sku quantity currentQuantity isGiftCard originalUnitPriceSet{${ORDER_MONEY}} originalTotalSet{${ORDER_MONEY}} discountAllocations{allocatedAmountSet{${ORDER_MONEY}}} taxLines{title rate priceSet{${ORDER_MONEY}}}`;
+export const ORDER_SHIPPING_FIELDS=`id isRemoved originalPriceSet{${ORDER_MONEY}} discountedPriceSet{${ORDER_MONEY}} discountAllocations{allocatedAmountSet{${ORDER_MONEY}}} taxLines{title rate priceSet{${ORDER_MONEY}}}`;
+const ORDER_PAGE_INFO='pageInfo{hasNextPage endCursor}';
+function orderConnection(value){if(!value||!Array.isArray(value.nodes)||typeof value.pageInfo?.hasNextPage!=='boolean'||(value.pageInfo.hasNextPage&&typeof value.pageInfo.endCursor!=='string'))fail(502,'Shopify returned an incomplete order connection');return value;}
+async function cacheOrderSummary(client,storeId,summary){await client.query("INSERT INTO orders(shop_id,id,data) VALUES($1,$2,$3) ON CONFLICT(shop_id,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now() WHERE COALESCE(orders.data->>'sourceUpdatedAt','')<=EXCLUDED.data->>'sourceUpdatedAt'",[storeId,summary.id,JSON.stringify(summary)]);await client.query('DELETE FROM orders WHERE shop_id=$1 AND id=$2',[storeId,summary.id.split('/').at(-1)]);}
 
 export class ShopifyService {
   constructor(config,store,fetcher=fetch){this.config=config;this.store=store;this.fetch=fetcher;}
@@ -85,6 +96,76 @@ export class ShopifyService {
   // Bound nested connection fan-out below Shopify's 1000-point query ceiling.
   // Product pagination remains durable; variant/location truncation stays explicit.
   async syncProducts(storeId,cursor=null){const data=await this.graphql(storeId,`query Catalog($after:String){products(first:1,after:$after){nodes{id title handle status featuredImage{url} variants(first:10){nodes{id title sku price inventoryQuantity inventoryPolicy inventoryItem{id tracked measurement{weight{value unit}} inventoryLevels(first:20){nodes{isActive location{id isActive fulfillsOnlineOrders} quantities(names:["available"]){name quantity}}pageInfo{hasNextPage}}}} pageInfo{hasNextPage}}}pageInfo{hasNextPage endCursor}}}`,{after:cursor});const s=this.config.stores.find(x=>x.id===storeId);for(const product of data.products.nodes){for(const variant of product.variants.nodes){const measurement=variant.inventoryItem.measurement?.weight;const factors={GRAMS:1,KILOGRAMS:1000,OUNCES:28.349523125,POUNDS:453.59237};const priceMinor=decimalMinor(variant.price);const levels=variant.inventoryItem.inventoryLevels.nodes.map(level=>({...level,available:level.quantities.find(q=>q.name==='available')?.quantity??0}));await this.store.upsert('products',storeId,variant.id,{id:variant.id,variantId:variant.id,productId:product.id,name:product.title,title:product.title,variantTitle:variant.title,sku:variant.sku,priceMinor,currency:s.currency,inventoryQuantity:variant.inventoryQuantity,inventoryPolicy:variant.inventoryPolicy,inventoryItemId:variant.inventoryItem.id,tracked:variant.inventoryItem.tracked,grams:measurement?Math.round(measurement.value*(factors[measurement.unit]||0)):null,image:product.featuredImage?.url,handle:product.handle,status:product.status,published:false,inventoryLevels:levels,inventoryLevelsTruncated:variant.inventoryItem.inventoryLevels.pageInfo?.hasNextPage===true,variantsTruncated:product.variants.pageInfo.hasNextPage});}}await this.store.set(storeId,'last-sync',{at:new Date().toISOString(),complete:!data.products.pageInfo.hasNextPage,variantsRequireReview:data.products.nodes.some(p=>p.variants.pageInfo.hasNextPage)});if(data.products.pageInfo.hasNextPage)await this.store.enqueue(storeId,'sync',{resource:'products',cursor:data.products.pageInfo.endCursor},`catalog:${storeId}:${data.products.pageInfo.endCursor}:${Date.now()}`);return data.products.nodes.length;}
+  async refreshOrder(storeId,orderId){
+    const expected=normalizeShopifyOrderId(orderId);
+    const data=await this.graphql(storeId,`query CommerceSuiteOrderSummary($id:ID!){order(id:$id){${ORDER_SUMMARY_FIELDS}}}`,{id:expected});
+    if(!data?.order)fail(404,'Shopify order is unavailable within this app access window');
+    if(data.order.id!==expected)fail(502,'Shopify returned a different order');
+    const summary=orderSummaryFromGraphql(data.order);
+    await this.store.transaction(client=>cacheOrderSummary(client,storeId,summary));
+    return summary;
+  }
+  async invoiceSellerProfile(storeId){
+    const {shop}=await this.graphql(storeId,'query CommerceSuiteInvoiceSeller{shop{name contactEmail shopAddress{company address1 address2 city zip province country countryCodeV2}}}');
+    if(!shop||typeof shop.name!=='string')fail(502,'Shopify shop billing profile is unavailable');
+    const clean=(value,size=300)=>String(value??'').normalize('NFC').replace(/[\u0000-\u001f\u007f]/g,'').trim().slice(0,size),address=shop.shopAddress;
+    const company=clean(address?.company,250),storeName=clean(shop.name,250);
+    return {source:'shopify',usedStoreName:!company&&!!storeName,seller:{name:company||storeName,address:address?[address.address1,address.address2,[address.zip,address.city].filter(Boolean).join(' '),address.province,address.country].filter(Boolean).map(value=>clean(value)):[],countryCode:clean(address?.countryCodeV2,2).toUpperCase(),email:clean(shop.contactEmail,254),vatNumber:''}};
+  }
+  async syncOrders(storeId,cursor=null,options={}){
+    const {syncId,jobId,leaseToken}=options;
+    const since=new Date(options.since),until=new Date(options.until);
+    if(!/^[A-Za-z0-9_-]{1,100}$/.test(syncId||'')||!jobId||!leaseToken||!Number.isFinite(since.getTime())||!Number.isFinite(until.getTime())||since>until||until-since>60*86400000+1000||until.getTime()>Date.now()+60000||(cursor!==null&&(typeof cursor!=='string'||cursor.length>4096)))fail(400,'Invalid bounded Shopify order sync request');
+    const state=await this.store.get(storeId,'last-order-sync');
+    if(!state||state.syncId!==syncId)return {orders:0,skipped:'obsolete_sync'};
+    if(state.since!==since.toISOString()||state.until!==until.toISOString())fail(409,'Shopify order sync window changed; restart the import');
+    const page=orderConnection((await this.graphql(storeId,`query CommerceSuiteOrders($after:String,$query:String!){orders(first:25,after:$after,sortKey:CREATED_AT,reverse:true,query:$query){nodes{${ORDER_SUMMARY_FIELDS}}${ORDER_PAGE_INFO}}}`,{after:cursor,query:`created_at:>='${since.toISOString()}' AND created_at:<='${until.toISOString()}'`})).orders);
+    if(page.pageInfo.hasNextPage&&(!page.pageInfo.endCursor||page.pageInfo.endCursor===cursor))fail(502,'Shopify order pagination did not advance');
+    const summaries=page.nodes.map(orderSummaryFromGraphql);
+    const nextCursor=page.pageInfo.hasNextPage?page.pageInfo.endCursor:null;
+    const result=await this.store.transaction(async client=>{
+      const current=(await client.query("SELECT value FROM app_state WHERE shop_id=$1 AND key='last-order-sync' FOR UPDATE",[storeId])).rows[0]?.value;
+      if(!current||current.syncId!==syncId)return {orders:0,skipped:'obsolete_sync'};
+      const job=(await client.query("SELECT payload FROM jobs WHERE id=$1 AND shop_id=$2 AND lease_token=$3 AND status='running' FOR UPDATE",[jobId,storeId,leaseToken])).rows[0];
+      if(!job)fail(409,'Order sync lease was lost before applying this page');
+      if(job.payload.ordersPageApplied===true)return {orders:0,duplicate:true,complete:current.complete===true};
+      for(const summary of summaries)await cacheOrderSummary(client,storeId,summary);
+      const next={...current,status:nextCursor?'running':'complete',complete:!nextCursor,updatedAt:new Date().toISOString(),cursor:nextCursor,count:(current.count||0)+summaries.length,reviewRequiredCount:(current.reviewRequiredCount||0)+summaries.filter(value=>!value.invoiceEligible).length};
+      delete next.lastErrorCode;
+      await client.query("UPDATE app_state SET value=$2,revision=revision+1,updated_at=now() WHERE shop_id=$1 AND key='last-order-sync'",[storeId,JSON.stringify(next)]);
+      await client.query("UPDATE jobs SET payload=payload || jsonb_build_object('ordersPageApplied',true) WHERE id=$1 AND lease_token=$2",[jobId,leaseToken]);
+      if(nextCursor)await this.store.enqueue(storeId,'sync',{resource:'orders',cursor:nextCursor,since:since.toISOString(),until:until.toISOString(),syncId},`orders:${storeId}:${syncId}:${createHash('sha256').update(nextCursor).digest('hex').slice(0,24)}`,client);
+      return {orders:summaries.length,complete:!nextCursor};
+    });
+    if(!result.skipped&&!result.duplicate)await this.store.audit(storeId,'orders.synced',{syncId,count:result.orders,complete:result.complete});
+    return result;
+  }
+  async fetchOrderForInvoice(storeId,orderId){
+    const expected=normalizeShopifyOrderId(orderId),deadline=Date.now()+55000;
+    const first=await this.graphql(storeId,`query CommerceSuiteInvoiceOrder($id:ID!){order(id:$id){${ORDER_INVOICE_FIELDS} lineItems(first:25){nodes{${ORDER_LINE_FIELDS}}${ORDER_PAGE_INFO}} shippingLines(first:10){nodes{${ORDER_SHIPPING_FIELDS}}${ORDER_PAGE_INFO}}}}`,{id:expected});
+    const order=first?.order;if(!order)fail(404,'Shopify order is unavailable within this app access window');
+    if(order.id!==expected)fail(502,'Shopify returned a different order');
+    const version=order.updatedAt;
+    // Refuse blocked lifecycle states before fetching potentially large detail
+    // pages. This list projection does not itself authorize invoice issuance.
+    const summary=orderSummaryFromGraphql(order);if(!summary.invoiceEligible)fail(422,summary.reviewReason);
+    for(const [name,firstCount,fields,maxItems] of [['lineItems',25,ORDER_LINE_FIELDS,1000],['shippingLines',10,ORDER_SHIPPING_FIELDS,100]]){
+      let connection=orderConnection(order[name]),pages=1;
+      const nodes=[...connection.nodes],seen=new Set(nodes.map(value=>value.id).filter(Boolean));
+      while(connection.pageInfo.hasNextPage){
+        if(pages++>=40||Date.now()>=deadline||nodes.length>=maxItems)fail(422,'The complete Shopify order is too large for synchronous invoice preparation; review is required');
+        const cursor=connection.pageInfo.endCursor;
+        const data=await this.graphql(storeId,`query CommerceSuiteInvoicePage($id:ID!,$after:String!){order(id:$id){id updatedAt ${name}(first:${firstCount},after:$after){nodes{${fields}}${ORDER_PAGE_INFO}}}}`,{id:expected,after:cursor});
+        if(data?.order?.id!==expected||data.order.updatedAt!==version)fail(409,'The Shopify order changed while invoice data was being fetched; refresh and review it again');
+        connection=orderConnection(data.order[name]);
+        if(connection.pageInfo.hasNextPage&&connection.pageInfo.endCursor===cursor)fail(502,'Shopify order pagination did not advance');
+        for(const node of connection.nodes){if(node.id&&seen.has(node.id))fail(502,'Shopify returned duplicate order lines across pages');if(node.id)seen.add(node.id);nodes.push(node);}
+      }
+      if(nodes.length>maxItems)fail(422,'The complete Shopify order exceeds the safe invoice preparation limit');
+      order[name]={nodes,pageInfo:{hasNextPage:false,endCursor:connection.pageInfo.endCursor??null}};
+    }
+    return orderFromGraphql(order);
+  }
   async contextualAvailability(storeId,variantId,country){
     const s=this.config.stores.find(value=>value.id===storeId);if(!s)fail(404,'Store not found');
     const c=this.credentials(s.domain);

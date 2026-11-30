@@ -222,6 +222,94 @@ export function validateQuote(input) {
   return { ...cloned, currency: normalized.currency, customer, lineItems: list(cloned.lineItems ?? cloned.items).map((line, index) => ({ ...line, taxMinor: normalized.lines[index].taxMinor })), totalMinor: normalized.totalMinor };
 }
 
+function manualObject(value, allowed, name) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) invalid(`${name} must be an object`);
+  if (Object.keys(value).some(key => !allowed.includes(key))) invalid(`${name} contains unsupported fields`);
+}
+
+function manualText(value, name, max, { required = false, multiline = false } = {}) {
+  if (value == null && !required) return '';
+  if (typeof value !== 'string') invalid(`${name} must be text`);
+  if ((multiline ? /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/ : /[\u0000-\u001f\u007f]/).test(value)) invalid(`${name} contains invalid control characters`);
+  const result = value.normalize('NFC').trim();
+  if (result.length > max) invalid(`${name} is too long`);
+  if (required && !result) invalid(`${name} is required`);
+  return result;
+}
+
+function manualParty(input, name, { requireCountry = false } = {}) {
+  manualObject(input, ['name', 'email', 'address', 'countryCode', 'vatNumber'], name);
+  const result = { name: manualText(input.name, `${name} name`, 250, { required: true }), email: manualText(input.email, `${name} email`, 254), address: [], countryCode: '', vatNumber: manualText(input.vatNumber, `${name} VAT number`, 100) };
+  if (!Array.isArray(input.address) || !input.address.length || input.address.length > 10) invalid(`${name} billing address is required`);
+  result.address = input.address.map(line => manualText(line, `${name} address line`, 300)).filter(Boolean);
+  if (!result.address.length) invalid(`${name} billing address is required`);
+  if (result.email && !/^[^\s@<>]+@[^\s@<>]+\.[^\s@<>]+$/.test(result.email)) invalid(`${name} email is invalid`);
+  if (input.countryCode != null && input.countryCode !== '') {
+    result.countryCode = manualText(input.countryCode, `${name} country code`, 2).toUpperCase();
+    if (!/^[A-Z]{2}$/.test(result.countryCode)) invalid(`${name} country code must be an ISO country code`);
+  }
+  if (requireCountry && !result.countryCode) invalid(`${name} country code is required`);
+  return result;
+}
+
+/** Require explicit seller details before issuing invoices or enabling automatic issuance. */
+export function validateInvoiceSeller(settings = {}) {
+  if (!settings || typeof settings !== 'object' || Array.isArray(settings)) invalid('Invoice settings must be an object');
+  return manualParty(settings.seller ?? settings.legalEntity ?? settings, 'Invoice seller', { requireCountry: true });
+}
+
+/** Validate manually entered invoice amounts; no order, number or quote is fabricated. */
+export function validateManualInvoice(input) {
+  manualObject(input, ['customer', 'currency', 'customerLocale', 'reference', 'note', 'supplyDate', 'taxesIncluded', 'lineItems', 'shippingMinor', 'shippingTaxMinor', 'totalMinor'], 'Manual invoice');
+  const currency = currencyCode(input.currency);
+  if (!Intl.supportedValuesOf('currency').includes(currency)) invalid('Manual invoice currency must be a supported ISO currency code');
+  if (input.taxesIncluded !== undefined && typeof input.taxesIncluded !== 'boolean') invalid('Manual invoice taxesIncluded must be a boolean');
+  const taxesIncluded = input.taxesIncluded === true;
+  if (!Array.isArray(input.lineItems) || !input.lineItems.length || input.lineItems.length > 200) invalid('Manual invoice needs between one and 200 line items');
+  const lineItems = input.lineItems.map((source, index) => {
+    manualObject(source, ['title', 'sku', 'quantity', 'unitPriceMinor', 'discountMinor', 'taxMinor', 'taxRate', 'taxTitle'], 'Manual invoice line');
+    const line = { title: manualText(source.title, 'Invoice line title', 1000, { required: true }), sku: manualText(source.sku, 'Invoice line SKU', 200), quantity: integer(source.quantity, 'Invoice line quantity'), unitPriceMinor: integer(source.unitPriceMinor, 'Invoice line unitPriceMinor'), discountMinor: integer(source.discountMinor === undefined ? 0 : source.discountMinor, 'Invoice line discountMinor') };
+    if (line.quantity < 1) invalid('Invoice line quantity must be at least one');
+    const base = integer(line.unitPriceMinor * line.quantity, 'Invoice line original amount');
+    if (line.discountMinor > base) invalid('Invoice line discount must not exceed the line amount');
+    if (source.taxRate !== undefined) {
+      if (typeof source.taxRate !== 'number') invalid('Invoice line taxRate must be a decimal between 0 and 1');
+      line.taxRate = taxRate(source.taxRate);
+      if (source.taxMinor != null && integer(source.taxMinor, 'Invoice line taxMinor') !== quoteTax(base - line.discountMinor, line.taxRate, taxesIncluded)) invalid('Invoice line tax amount does not reconcile with its tax rate');
+    }
+    if (source.taxMinor === undefined && source.taxRate === undefined) invalid('Invoice line taxMinor or an explicit taxRate is required');
+    if (source.taxMinor !== undefined) line.taxMinor = integer(source.taxMinor, 'Invoice line taxMinor');
+    if (source.taxTitle !== undefined) line.taxTitle = manualText(source.taxTitle, 'Invoice line tax title', 100);
+    return line;
+  });
+  const result = { customer: manualParty(input.customer, 'Invoice customer'), currency, taxesIncluded, lineItems, shippingMinor: integer(input.shippingMinor === undefined ? 0 : input.shippingMinor, 'Invoice shippingMinor'), shippingTaxMinor: integer(input.shippingTaxMinor === undefined ? 0 : input.shippingTaxMinor, 'Invoice shippingTaxMinor'), reference: manualText(input.reference, 'Invoice reference', 200) };
+  if (input.note !== undefined) result.note = manualText(input.note, 'Invoice note', 4000, { multiline: true });
+  if (input.customerLocale != null && input.customerLocale !== '') {
+    const requested = manualText(input.customerLocale, 'Invoice customer locale', 30);
+    try { result.customerLocale = Intl.getCanonicalLocales(requested)[0]; } catch { invalid('Invoice customer locale is invalid'); }
+    if (!result.customerLocale) invalid('Invoice customer locale is invalid');
+  }
+  if (input.supplyDate !== undefined && input.supplyDate !== '') result.supplyDate = date(input.supplyDate, 'supplyDate');
+  if (input.totalMinor !== undefined) result.totalMinor = integer(input.totalMinor, 'Invoice totalMinor');
+  // Reuse quote arithmetic only to compute an explicitly supplied tax rate.
+  // The issued result is validated again as an invoice with explicit taxMinor.
+  const normalized = normalizeOrder(result, 'quote');
+  result.lineItems = result.lineItems.map((line, index) => ({ ...line, taxMinor: normalized.lines[index].taxMinor }));
+  result.totalMinor = normalized.totalMinor;
+  return structuredClone(result);
+}
+
+/** Issue a true invoice snapshot using the caller's invoice-series number. */
+export function createManualInvoiceSnapshot({ input, settings = {}, number, issuedAt = new Date().toISOString() } = {}) {
+  const seller = validateInvoiceSeller(settings);
+  if (typeof number === 'string' && /^(?:QUO|QUOTE|PREVIEW)(?:-|\b)/i.test(number)) invalid('Manual invoices require an invoice-series number');
+  const validated = validateManualInvoice(input);
+  const actualIssuedAt = date(issuedAt, 'issuedAt');
+  const snapshotSettings = { ...settings, seller, issuedAt: actualIssuedAt };
+  const snapshot = createInvoiceSnapshot({ order: { ...validated, id: '', name: validated.reference, issuedAt: actualIssuedAt }, settings: snapshotSettings, number, type: 'invoice' });
+  return freeze({ ...snapshot, source: 'manual' });
+}
+
 export function createInvoiceSnapshot({ order, settings = {}, number, type = 'invoice' } = {}) {
   if (!TYPES.has(type)) invalid('Document type must be invoice, credit or quote');
   if (!order || typeof order !== 'object') invalid('order is required');

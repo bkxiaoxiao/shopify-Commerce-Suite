@@ -93,6 +93,7 @@ export function orderFromWebhook(payload) {
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) invalid('An order webhook object is required');
   const orderId = id(payload.id, 'Order');
   if (payload.financial_status !== 'paid') invalid('Automatic paid invoices require a currently paid order');
+  if (payload.test === true || payload.estimated_taxes === true) invalid('Test orders or estimated taxes require review before production invoice issuance');
   if (payload.cancelled_at || payload.edited === true || (Array.isArray(payload.refunds) && payload.refunds.length)) invalid('Cancelled, edited or already refunded orders require review before original invoice issuance');
   if (typeof payload.taxes_included !== 'boolean') invalid('taxes_included must be explicit');
   const shopCurrency = currency(payload.currency);
@@ -142,6 +143,118 @@ export function orderFromWebhook(payload) {
     customer: customer(payload), lineItems, shippingMinor, shippingTaxMinor, totalMinor,
     customerLocale: clean(payload.customer_locale ?? '', 30) || null,
   };
+}
+
+/** Both REST webhook IDs and GraphQL IDs refer to the same order identity. */
+export function normalizeShopifyOrderId(value) {
+  if (typeof value === 'number' && (!Number.isSafeInteger(value) || value < 1)) invalid('Order ID must not lose integer precision');
+  const source = String(value ?? '');
+  if (/^[1-9]\d*$/.test(source)) return `gid://shopify/Order/${source}`;
+  if (/^gid:\/\/shopify\/Order\/[1-9]\d*$/.test(source)) return source;
+  invalid('A Shopify Order ID is required');
+}
+
+function graphMoney(value, code, shopCode, name, { nullable = false, signed = false } = {}) {
+  if (value === null && nullable) return 0;
+  if (!value || typeof value !== 'object' || value.presentmentMoney?.currencyCode !== code || value.shopMoney?.currencyCode !== shopCode) invalid(`${name} is missing a matching shop/presentment money set`);
+  return decimal(value.presentmentMoney.amount, code, name, signed);
+}
+
+function graphDate(value, name) { return new Date(date(value, name)).toISOString(); }
+function graphCustomer(payload) {
+  const address = payload.billingAddress;
+  const name = clean(address?.company || address?.name || [address?.firstName, address?.lastName].filter(Boolean).join(' '), 250);
+  return { name, email: clean(payload.email, 254), address: address ? [address.address1, address.address2, [address.zip, address.city].filter(Boolean).join(' '), address.province, address.country].filter(Boolean).map(value => clean(value, 300)) : [], countryCode: clean(address?.countryCodeV2, 2).toUpperCase(), vatNumber: '' };
+}
+
+function graphReviewReason(payload, code, shopCode) {
+  if (payload.displayFinancialStatus !== 'PAID') return 'The Shopify order is not currently paid';
+  if (!Object.hasOwn(payload, 'cancelledAt') || typeof payload.edited !== 'boolean' || typeof payload.estimatedTaxes !== 'boolean' || typeof payload.test !== 'boolean' || !Array.isArray(payload.refunds)) return 'Shopify order lifecycle data is incomplete';
+  if (payload.cancelledAt) return 'Cancelled Shopify orders require financial review before invoicing';
+  if (payload.edited) return 'Edited Shopify orders require financial review before invoicing';
+  if (payload.test) return 'Test Shopify orders cannot be issued as production invoices';
+  if (payload.estimatedTaxes) return 'Estimated Shopify taxes must be finalized before invoicing';
+  if (payload.refunds.length || graphMoney(payload.totalRefundedSet, code, shopCode, 'totalRefundedSet') !== 0) return 'Already refunded Shopify orders require financial review before original invoicing';
+  if (graphMoney(payload.totalOutstandingSet, code, shopCode, 'totalOutstandingSet', { signed: true }) !== 0) return 'Shopify order payment amounts are not fully settled';
+  return null;
+}
+
+/** Small list projection only. Eligibility here is a candidate filter; issuing
+ * an invoice always requires fetchOrderForInvoice and complete reconciliation. */
+export function orderSummaryFromGraphql(payload) {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) invalid('A Shopify order object is required');
+  const orderId = normalizeShopifyOrderId(payload.id);
+  const code = currency(payload.presentmentCurrencyCode), shopCode = currency(payload.currencyCode);
+  let reviewReason;
+  try { reviewReason = graphReviewReason(payload, code, shopCode); } catch (error) { if (error.code !== 'ORDER_DATA_INCOMPLETE') throw error; reviewReason = error.message; }
+  const party = graphCustomer(payload);
+  if (!reviewReason && !party.name) reviewReason = 'The Shopify order has no customer or billing name';
+  return { id: orderId, name: clean(payload.name, 200) || orderId.split('/').at(-1), source: 'shopify', currency: code, shopCurrency: shopCode, totalMinor: graphMoney(payload.currentTotalPriceSet, code, shopCode, 'currentTotalPriceSet'), createdAt: graphDate(payload.createdAt, 'Shopify order creation timestamp'), sourceUpdatedAt: graphDate(payload.updatedAt, 'Shopify order update timestamp'), financialStatus: clean(payload.displayFinancialStatus, 40), cancelledAt: payload.cancelledAt || null, edited: payload.edited === true, test: payload.test === true, customerLocale: clean(payload.customerLocale, 30) || null, customer: { name: party.name, email: party.email }, invoiceEligible: !reviewReason, reviewReason: reviewReason || null };
+}
+
+function graphConnection(value, name) {
+  if (!value || !Array.isArray(value.nodes) || typeof value.pageInfo?.hasNextPage !== 'boolean') invalid(`${name} connection is incomplete`);
+  if (value.pageInfo.hasNextPage) invalid(`All Shopify ${name} must be fetched before invoicing`);
+  return value.nodes;
+}
+function graphTaxes(value, code, shopCode, name) {
+  return array(value, name).map(source => {
+    if (source.rate != null && (typeof source.rate !== 'number' || !Number.isFinite(source.rate) || source.rate < 0 || source.rate > 1)) invalid(`${name} contains an invalid rate`);
+    const title = clean(source.title, 100); if (!title) invalid(`${name} is missing its title`);
+    return { title, rate: source.rate ?? null, taxMinor: graphMoney(source.priceSet, code, shopCode, name) };
+  });
+}
+
+/** Strict complete GraphQL order adapter. It preserves original line totals
+ * independently from rounded unit prices and never invents additional charges. */
+export function orderFromGraphql(payload) {
+  const summary = orderSummaryFromGraphql(payload);
+  if (!summary.invoiceEligible) invalid(summary.reviewReason);
+  const code = summary.currency, shopCode = summary.shopCurrency;
+  if (typeof payload.taxesIncluded !== 'boolean') invalid('Shopify taxesIncluded must be explicit');
+  for (const field of ['originalTotalAdditionalFeesSet', 'currentTotalAdditionalFeesSet', 'originalTotalDutiesSet', 'currentTotalDutiesSet']) if (graphMoney(payload[field], code, shopCode, field, { nullable: true }) !== 0) invalid('Shopify duties or additional charges require explicit financial normalization');
+  if (graphMoney(payload.totalTipReceivedSet, code, shopCode, 'totalTipReceivedSet') !== 0) invalid('Shopify tips require explicit financial normalization');
+  const originalTotal = graphMoney(payload.originalTotalPriceSet, code, shopCode, 'originalTotalPriceSet');
+  const totalMinor = graphMoney(payload.totalPriceSet, code, shopCode, 'totalPriceSet');
+  if (originalTotal !== totalMinor || totalMinor !== summary.totalMinor) invalid('Shopify order totals changed after creation; review is required');
+  const lineItems = graphConnection(payload.lineItems, 'line items').map(line => {
+    const quantity = integer(line.quantity, 'Shopify line quantity');
+    if (!quantity || line.currentQuantity !== quantity) invalid('Shopify line quantity was changed or refunded');
+    if (line.isGiftCard === true) invalid('Gift-card Shopify lines require financial review before invoicing');
+    const title = clean(line.title ?? line.name, 1000); if (!title) invalid('Shopify line title is required');
+    const unitPriceMinor = graphMoney(line.originalUnitPriceSet, code, shopCode, 'originalUnitPriceSet');
+    const lineTotalMinor = graphMoney(line.originalTotalSet, code, shopCode, 'originalTotalSet');
+    const discountMinor = sum(array(line.discountAllocations, 'Shopify discount allocations').map(value => graphMoney(value.allocatedAmountSet, code, shopCode, 'Shopify discount allocation')));
+    if (discountMinor > lineTotalMinor) invalid('Shopify line discounts exceed the original amount');
+    const taxes = graphTaxes(line.taxLines, code, shopCode, 'Shopify line taxes');
+    const taxMinor = sum(taxes.map(value => value.taxMinor));
+    if (payload.taxesIncluded && taxMinor > lineTotalMinor - discountMinor) invalid('Shopify line tax exceeds the tax-inclusive line amount');
+    return { id: id(line.id, 'Shopify line item'), title, sku: clean(line.sku, 200), quantity, unitPriceMinor, lineTotalMinor, discountMinor, taxMinor, taxes, ...(taxes.length === 1 ? { taxRate: taxes[0].rate } : {}) };
+  });
+  if (!lineItems.length) invalid('At least one Shopify line item is required');
+  let shippingMinor = 0, shippingTaxMinor = 0;
+  for (const line of graphConnection(payload.shippingLines, 'shipping lines')) {
+    if (line.isRemoved !== false) invalid('Removed or incomplete Shopify shipping lines require review');
+    const original = graphMoney(line.originalPriceSet, code, shopCode, 'Shopify original shipping price');
+    const discounts = sum(array(line.discountAllocations, 'Shopify shipping discounts').map(value => graphMoney(value.allocatedAmountSet, code, shopCode, 'Shopify shipping discount')));
+    const discounted = graphMoney(line.discountedPriceSet, code, shopCode, 'Shopify discounted shipping price');
+    if (original < discounts || original - discounts !== discounted) invalid('Shopify shipping discounts do not reconcile');
+    const tax = sum(graphTaxes(line.taxLines, code, shopCode, 'Shopify shipping taxes').map(value => value.taxMinor));
+    if (payload.taxesIncluded && tax > discounted) invalid('Shopify shipping tax exceeds its tax-inclusive amount');
+    shippingMinor += discounted; shippingTaxMinor += tax;
+  }
+  integer(shippingMinor, 'Shopify shipping total'); integer(shippingTaxMinor, 'Shopify shipping tax total');
+  const subtotal = sum(lineItems.map(line => line.lineTotalMinor - line.discountMinor));
+  const tax = sum([...lineItems.map(line => line.taxMinor), shippingTaxMinor]);
+  // Shopify's aggregate discount fields do not specify a stable shipping
+  // allocation scope. Require them to remain unchanged, while reconciling all
+  // item/shipping discounts against their own exact amounts and charged totals.
+  if (graphMoney(payload.totalDiscountsSet, code, shopCode, 'totalDiscountsSet') !== graphMoney(payload.currentTotalDiscountsSet, code, shopCode, 'currentTotalDiscountsSet')) invalid('Shopify order discounts changed after creation; review is required');
+  for (const [field, expected] of [['subtotalPriceSet', subtotal], ['currentSubtotalPriceSet', subtotal], ['totalTaxSet', tax], ['currentTotalTaxSet', tax], ['currentShippingPriceSet', shippingMinor]]) if (graphMoney(payload[field], code, shopCode, field) !== expected) invalid('Shopify order discounts, taxes or shipping do not reconcile');
+  if (subtotal + shippingMinor + (payload.taxesIncluded ? 0 : tax) !== totalMinor) invalid('Shopify complete line, tax, shipping and charged totals do not reconcile');
+  const party = graphCustomer(payload); if (!party.name) invalid('Shopify customer or billing name is required');
+  if (!party.address.length || !/^[A-Z]{2}$/.test(party.countryCode)) invalid('The Shopify order has no complete customer billing address or country');
+  return { id: summary.id, name: summary.name, source: 'shopify', createdAt: summary.createdAt, sourceUpdatedAt: summary.sourceUpdatedAt, currency: code, shopCurrency: shopCode, issuedAt: graphDate(payload.processedAt ?? payload.createdAt, 'Shopify order processed timestamp'), taxesIncluded: payload.taxesIncluded, customer: party, customerLocale: summary.customerLocale, lineItems, shippingMinor, shippingTaxMinor, totalMinor, financialStatus: 'PAID' };
 }
 
 function sameOrder(refundOrderId, snapshotOrderId) {

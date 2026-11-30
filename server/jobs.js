@@ -1,10 +1,11 @@
 import { createHash, createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { createInvoiceSnapshot, renderDocumentEmail } from './domain/documents.js';
+import { createInvoiceSnapshot, renderDocumentEmail, validateInvoiceSeller } from './domain/documents.js';
 import { buildRestockJobs, isSellable, renderRestockEmail } from './domain/restock.js';
 import { validateDocumentSettings, validateRestockSettings, deliveryChannel, assertDeliveryReady, resolveRestockLanguage } from './domain/communication-settings.js';
 import {generatePdf} from './pdf.js';
-import { orderFromWebhook, creditFromWebhook } from './order-adapter.js';
+import { orderFromWebhook, creditFromWebhook, normalizeShopifyOrderId } from './order-adapter.js';
+import { existingOrderInvoice, orderInvoiceSnapshot } from './invoicing.js';
 
 const PDF_FONT = fileURLToPath(new URL('./assets/fonts/NotoSansSC.ttf', import.meta.url));
 const PRIVATE_TOPICS = new Set(['customers/data_request', 'customers/redact', 'shop/redact']);
@@ -89,6 +90,10 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
   }
   async function sync(job) {
     await active(job.shop_id);
+    if (job.payload.resource === 'orders') {
+      if (job.payload.orderId) return { order: (await shopify.refreshOrder(job.shop_id, job.payload.orderId)).id };
+      return shopify.syncOrders(job.shop_id, job.payload.cursor ?? null, { since: job.payload.since, until: job.payload.until, syncId: job.payload.syncId, jobId: job.id, leaseToken: job.lease_token });
+    }
     if (job.payload.resource && job.payload.resource !== 'products') throw new Error('This sync resource is not implemented');
     const prior = await store.list('products', job.shop_id);
     // Baselines are persisted before Shopify mutates the cache. If the sync
@@ -313,10 +318,20 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
     await active(job.shop_id);
     if (topic === 'orders/paid') {
       const settings = await documentSettings(store, job.shop_id);
-      const order = orderFromWebhook(data);
-      await store.upsert('orders', job.shop_id, order.id, order);
+      const existing = settings.automaticInvoices ? await existingOrderInvoice(store, job.shop_id, normalizeShopifyOrderId(data.id)) : null;
+      if (existing) {
+        if (settings.automaticEmail && existing.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: existing.id, to: existing.snapshot.customer.email, channel: settings.delivery.channel, delivery: settings.delivery }, `document-email:${job.shop_id}:${existing.id}`);
+        return { documentId: existing.id, reused: true };
+      }
+      if (settings.automaticInvoices) validateInvoiceSeller(settings);
+      // Paid events can arrive after cancellation/refund/edit. Only current,
+      // completely reconciled Shopify data may issue a new financial document.
+      const order = settings.automaticInvoices ? await shopify.fetchOrderForInvoice(job.shop_id, normalizeShopifyOrderId(data.id)) : orderFromWebhook(data);
+      const cacheId = normalizeShopifyOrderId(order.id);
+      const summary = { id: cacheId, name: order.name, source: 'shopify', currency: order.currency, shopCurrency: order.shopCurrency, totalMinor: order.totalMinor, createdAt: new Date(order.createdAt ?? data.created_at ?? data.processed_at).toISOString(), sourceUpdatedAt: new Date(order.sourceUpdatedAt ?? data.updated_at ?? data.processed_at ?? data.created_at).toISOString(), financialStatus: 'PAID', cancelledAt: null, edited: false, test: data.test === true, customerLocale: order.customerLocale, customer: { name: order.customer.name, email: order.customer.email }, invoiceEligible: true, reviewReason: null };
+      await store.transaction(async client => { await client.query("INSERT INTO orders(shop_id,id,data) VALUES($1,$2,$3) ON CONFLICT(shop_id,id) DO UPDATE SET data=EXCLUDED.data,updated_at=now() WHERE COALESCE(orders.data->>'sourceUpdatedAt','')<=EXCLUDED.data->>'sourceUpdatedAt'", [job.shop_id, cacheId, JSON.stringify(summary)]); if (cacheId !== String(order.id)) await client.query('DELETE FROM orders WHERE shop_id=$1 AND id=$2', [job.shop_id, String(order.id)]); });
       if (!settings.automaticInvoices) return { skipped: 'automatic_invoices_disabled' };
-      const document = await store.createDocument(job.shop_id, `invoice:${shortId(order.id)}`, 'invoice', number => createInvoiceSnapshot({ order, settings, number }));
+      const document = await store.createDocument(job.shop_id, `invoice:${shortId(order.id)}`, 'invoice', number => orderInvoiceSnapshot(order, settings, number));
       if (settings.automaticEmail && document.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: document.id, to: document.snapshot.customer.email, channel: settings.delivery.channel, delivery: settings.delivery }, `document-email:${job.shop_id}:${document.id}`);
       await store.audit(job.shop_id, 'invoice.issued', { documentId: document.id, orderId: order.id });
       return { documentId: document.id };
@@ -328,7 +343,8 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
       const original = (await store.pool.query("SELECT * FROM documents WHERE shop_id=$1 AND snapshot->>'type'='invoice' AND (snapshot->>'orderId'=$2 OR snapshot->>'orderId'=$3) ORDER BY created_at LIMIT 1", [job.shop_id, orderId, `gid://shopify/Order/${orderId}`])).rows[0];
       if (!original) throw new Error('Original invoice is not available yet; retry before creating the credit');
       const order = creditFromWebhook(data, original.snapshot);
-      const document = await store.createDocument(job.shop_id, `refund:${shortId(order.refundId)}`, 'credit', number => createInvoiceSnapshot({ order, settings: { ...settings, seller: original.snapshot.seller, language: original.snapshot.language, languageMode: 'fixed' }, number, type: 'credit' }));
+      validateInvoiceSeller({ seller: original.snapshot.seller });
+      const document = await store.createDocument(job.shop_id, `refund:${shortId(order.refundId)}`, 'credit', number => createInvoiceSnapshot({ order, settings: { ...settings, seller: original.snapshot.seller, language: original.snapshot.language, languageMode: 'fixed', issuedAt: new Date().toISOString() }, number, type: 'credit' }));
       if (settings.automaticEmail && document.snapshot.customer.email) await store.enqueue(job.shop_id, 'document-email', { documentId: document.id, to: document.snapshot.customer.email, channel: settings.delivery.channel, delivery: settings.delivery }, `document-email:${job.shop_id}:${document.id}`);
       await store.audit(job.shop_id, 'credit.issued', { documentId: document.id, refundId: order.refundId });
       return { documentId: document.id };
@@ -360,6 +376,9 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
         await store.finish(job);
         results.push({ id: job.id, kind: job.kind, status: 'done', result });
       } catch (error) {
+        if (job.kind === 'sync' && job.payload.resource === 'orders' && job.payload.syncId) {
+          await store.pool.query("UPDATE app_state SET value=value || jsonb_build_object('status','failed','complete',false,'updatedAt',$3::text,'lastErrorCode',$4::text),revision=revision+1,updated_at=now() WHERE shop_id=$1 AND key='last-order-sync' AND value->>'syncId'=$2 AND NOT EXISTS(SELECT 1 FROM jobs WHERE id=$5 AND payload->>'ordersPageApplied'='true')", [job.shop_id, job.payload.syncId, new Date().toISOString(), error.code ?? 'ORDER_SYNC_FAILED', job.id]);
+        }
         if (error.code === 'AUTOMATION_PAUSED') {
           await store.pool.query("UPDATE jobs SET status='pending',attempts=GREATEST(0,attempts-1),run_at=now()+interval '5 minutes',lease_token=NULL,lease_until=NULL,last_error=NULL WHERE id=$1 AND lease_token=$2", [job.id, job.lease_token]);
           results.push({ id: job.id, kind: job.kind, status: 'paused' });

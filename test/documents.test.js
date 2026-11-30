@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createInvoiceSnapshot, validateQuote, renderDocumentHtml, renderDocumentPdf, renderDocumentEmail } from '../server/domain/documents.js';
+import { createInvoiceSnapshot, validateQuote, renderDocumentHtml, renderDocumentPdf, renderDocumentEmail, validateManualInvoice, createManualInvoiceSnapshot, validateInvoiceSeller } from '../server/domain/documents.js';
 
 const seller = { name: 'Company UK Ltd', address: ['1 Example Street', 'London'], countryCode: 'GB', vatNumber: 'GB123456789' };
 const settings = { seller, language: 'en-GB' };
@@ -218,4 +218,103 @@ test('compact PDF templates visibly reduce page count while preserving real PDF 
   assert.equal(b.subarray(0, 5).toString(), '%PDF-');
   assert.ok(pageCount(b) < pageCount(a), 'the compact PDF uses fewer pages for the same lines');
   assert.equal(classic.totalMinor, compact.totalMinor);
+});
+
+const manualInvoice = () => ({ customer: { name: 'Berlin Studio GmbH', address: ['Customer Street 21', '10115 Berlin'], countryCode: 'DE' }, currency: 'EUR', reference: 'Consulting service 2026', taxesIncluded: false, lineItems: [{ title: 'Equipment installation', sku: 'SERVICE-01', quantity: 2, unitPriceMinor: 5000, taxMinor: 1900 }], shippingMinor: 0, shippingTaxMinor: 0 });
+const invoiceSeller = () => ({ seller: { name: 'Example Fitness GmbH', address: ['Seller Street 1', '40212 Düsseldorf'], countryCode: 'DE', vatNumber: 'DE123456789' }, languageMode: 'customer', fallbackLanguage: 'de' });
+
+test('manual invoice creates a real detached invoice with optional customer email, not a quotation', () => {
+  const input = manualInvoice(); const selected = invoiceSeller();
+  const validated = validateManualInvoice(input);
+  assert.equal(validated.customer.email, '');
+  assert.equal(validated.totalMinor, 11900);
+  assert.equal(input.totalMinor, undefined);
+  const snapshot = createManualInvoiceSnapshot({ input, settings: selected, number: 'INV-2026-000001', issuedAt: '2026-11-30T08:00:00Z' });
+  assert.equal(snapshot.type, 'invoice');
+  assert.equal(snapshot.source, 'manual');
+  assert.equal(snapshot.orderId, '');
+  assert.equal(snapshot.orderReference, input.reference);
+  assert.equal(snapshot.number, 'INV-2026-000001');
+  assert.equal(snapshot.issuedAt, '2026-11-30');
+  assert.equal(snapshot.language, 'de');
+  assert.deepEqual(snapshot.totals, { subtotalMinor: 10000, shippingNetMinor: 0, shippingTaxMinor: 0, otherChargesMinor: 0, taxMinor: 1900, totalMinor: 11900 });
+  assert.match(renderDocumentHtml(snapshot), /RECHNUNG/);
+  assert.doesNotMatch(renderDocumentHtml(snapshot), /ANGEBOT|QUOTATION/);
+  input.customer.name = 'Later edited customer'; input.lineItems[0].unitPriceMinor = 1; selected.seller.name = 'Later edited seller';
+  assert.equal(snapshot.customer.name, 'Berlin Studio GmbH');
+  assert.equal(snapshot.seller.name, 'Example Fitness GmbH');
+  assert.equal(snapshot.totalMinor, 11900);
+  assert.throws(() => { snapshot.lines[0].taxMinor = 0; }, TypeError);
+  assert.throws(() => createManualInvoiceSnapshot({ input: manualInvoice(), settings: invoiceSeller(), number: 'QUO-2026-000001', issuedAt: '2026-11-30' }), /invoice-series number/);
+});
+
+test('manual invoice requires configured seller identity and billing details without inventing them', () => {
+  assert.throws(() => validateInvoiceSeller({}), /seller name/);
+  assert.throws(() => validateInvoiceSeller({ seller: { name: 'Example GmbH', countryCode: 'DE' } }), /billing address/);
+  assert.throws(() => validateInvoiceSeller({ seller: { name: 'Example GmbH', address: ['Seller Street 1'] } }), /country code/);
+  assert.throws(() => validateInvoiceSeller({ seller: { name: 'Example GmbH', address: ['Seller Street 1'], countryCode: 'DEU' } }), /country code/);
+  const selected = invoiceSeller(); const checked = validateInvoiceSeller(selected);
+  checked.address[0] = 'Changed copy';
+  assert.equal(selected.seller.address[0], 'Seller Street 1');
+  assert.throws(() => createManualInvoiceSnapshot({ input: manualInvoice(), settings: {}, number: 'INV-1', issuedAt: '2026-11-30' }), /seller name/);
+});
+
+test('manual invoice validates customer addresses, explicit tax, field allowlists and email headers', () => {
+  for (const bad of [
+    { ...manualInvoice(), customer: { name: '', address: ['Customer Road'] } },
+    { ...manualInvoice(), customer: { name: 'Customer', address: [] } },
+    { ...manualInvoice(), customer: { name: 'Customer', address: ['   '] } },
+    { ...manualInvoice(), customer: { name: 'Customer', address: ['Road'], countryCode: 'DEU' } },
+    { ...manualInvoice(), customer: { name: 'Customer', address: ['Road'], email: 'a@example.com\r\nBcc:b@example.com' } },
+    { ...manualInvoice(), customer: { name: 'Customer', address: ['Road'], email: 'not-an-email' } },
+    { ...manualInvoice(), lineItems: [] },
+    { ...manualInvoice(), number: 'INV-BYPASS' },
+    { ...manualInvoice(), type: 'quote' },
+    { ...manualInvoice(), lines: manualInvoice().lineItems },
+    { ...manualInvoice(), currency: 'ZZZ' },
+    { ...manualInvoice(), taxesIncluded: 'false' },
+    { ...manualInvoice(), shippingMinor: null },
+  ]) assert.throws(() => validateManualInvoice(bad), error => error.status === 400);
+  const taxless = { ...manualInvoice().lineItems[0] }; delete taxless.taxMinor;
+  assert.throws(() => validateManualInvoice({ ...manualInvoice(), lineItems: [taxless] }), /explicit taxRate/);
+  const zeroVat = validateManualInvoice({ ...manualInvoice(), lineItems: [{ title: 'Untaxed service', quantity: 1, unitPriceMinor: 10000, taxMinor: 0 }] });
+  assert.equal(zeroVat.totalMinor, 10000);
+});
+
+test('manual invoice uses the existing integer tax rules and rejects inconsistent or unsafe amounts', () => {
+  const calculated = validateManualInvoice({ ...manualInvoice(), lineItems: [{ title: 'Service', quantity: 3, unitPriceMinor: 1999, taxRate: 0.19 }] });
+  assert.equal(calculated.lineItems[0].taxMinor, 1139);
+  assert.equal(calculated.totalMinor, 7136);
+  const inclusive = validateManualInvoice({ ...manualInvoice(), taxesIncluded: true, lineItems: [{ title: 'Service', quantity: 1, unitPriceMinor: 11900, taxRate: 0.19 }] });
+  assert.equal(inclusive.lineItems[0].taxMinor, 1900);
+  assert.equal(inclusive.totalMinor, 11900);
+  for (const line of [
+    { title: 'Service', quantity: 1, unitPriceMinor: 19.99, taxMinor: 0 },
+    { title: 'Service', quantity: 0, unitPriceMinor: 100, taxMinor: 0 },
+    { title: 'Service', quantity: 2, unitPriceMinor: Number.MAX_SAFE_INTEGER, taxMinor: 0 },
+    { title: 'Service', quantity: 1, unitPriceMinor: 100, taxMinor: -1 },
+    { title: 'Service', quantity: 1, unitPriceMinor: 100, discountMinor: 101, taxMinor: 0 },
+    { title: 'Service', quantity: 1, unitPriceMinor: 10000, taxRate: 0.19, taxMinor: 1800 },
+  ]) assert.throws(() => validateManualInvoice({ ...manualInvoice(), lineItems: [line] }), error => error.status === 400);
+  assert.throws(() => validateManualInvoice({ ...manualInvoice(), totalMinor: 1 }), /do not reconcile/);
+});
+
+test('manual invoices keep customer language, configured template content and existing foreign-currency VAT guards', () => {
+  const selected = { ...invoiceSeller(), template: { note: 'Invoice {{document_number}}', footer: 'Payment reference {{order_reference}}' } };
+  const snapshot = createManualInvoiceSnapshot({ input: { ...manualInvoice(), customerLocale: 'fr-FR' }, settings: selected, number: 'INV-FR', issuedAt: '2026-11-30' });
+  assert.equal(snapshot.language, 'fr-FR');
+  assert.equal(snapshot.note, 'Invoice INV-FR');
+  assert.match(snapshot.footer, /Consulting service/);
+  assert.throws(() => createManualInvoiceSnapshot({ input: manualInvoice(), settings: { seller, ukVatSupply: true }, number: 'INV-UK', issuedAt: '2026-11-30' }), /vatInGbpMinor/);
+  assert.throws(() => createManualInvoiceSnapshot({ input: manualInvoice(), settings: invoiceSeller(), number: 'INV-DATE', issuedAt: '2026-02-30' }), /valid date/);
+});
+
+test('manual invoice text remains literal escaped content and minor-unit currencies remain exact', () => {
+  const input = manualInvoice(); input.customer.name = '<script>alert(1)</script>'; input.lineItems[0].title = '<img src=x onerror=alert(1)>';
+  const snapshot = createManualInvoiceSnapshot({ input, settings: invoiceSeller(), number: 'INV-SAFE', issuedAt: '2026-11-30' });
+  const html = renderDocumentHtml(snapshot);
+  assert.doesNotMatch(html, /<script>|<img src=x/);
+  assert.match(html, /&lt;script&gt;/);
+  const kwd = validateManualInvoice({ ...manualInvoice(), currency: 'KWD', lineItems: [{ title: 'Service', quantity: 1, unitPriceMinor: 999, taxMinor: 0 }] });
+  assert.equal(kwd.totalMinor, 999);
 });

@@ -5,6 +5,7 @@ import { createStore } from '../server/store.js';
 import { createJobRunner, documentSettings } from '../server/jobs.js';
 import { createInvoiceSnapshot } from '../server/domain/documents.js';
 import { verifyToken } from '../server/security.js';
+import { orderFromWebhook } from '../server/order-adapter.js';
 
 const variantId = 'gid://shopify/ProductVariant/123';
 const inventory = (available = 1, active = true) => [{ isActive: active, available, quantities: [{ name: 'available', quantity: available }], location: { id: 'gid://shopify/Location/1', isActive: true, fulfillsOnlineOrders: true } }];
@@ -12,7 +13,7 @@ const product = (available = 1) => ({ id: variantId, variantId, inventoryItemId:
 const config = { mode: 'production', production: false, appUrl: 'https://app.example', authSecret: 'test-auth-secret-32-characters-minimum', resendApiKey: 'test-only-key', mailFrom: 'Example <mail@example.com>', stores: [{ id: 'uk', name: 'Example UK', domain: 'example.myshopify.com', country: 'GB', currency: 'GBP' }] };
 const seller = { name: 'Example Ltd', countryCode: 'GB', address: ['1 Example Street'], vatNumber: 'GB123456789' };
 const canonical = () => ({ id: '123', name: '#123', currency: 'GBP', issuedAt: '2026-11-24', taxesIncluded: false, customer: { name: 'Emma Example', email: 'emma@example.com' }, lineItems: [{ id: '11', title: 'Training rack', quantity: 1, unitPriceMinor: 10000, taxMinor: 2000, taxRate: 0.2 }], totalMinor: 12000 });
-const paid = () => ({ id: 123, name: '#123', financial_status: 'paid', currency: 'GBP', presentment_currency: 'GBP', taxes_included: false, created_at: '2026-11-24T03:00:00Z', email: 'emma@example.com', customer: { first_name: 'Emma', last_name: 'Example' }, line_items: [{ id: 11, title: 'Training rack', quantity: 1, price: '100.00', discount_allocations: [], tax_lines: [{ title: 'VAT', rate: 0.2, price: '20.00' }] }], shipping_lines: [], subtotal_price: '100.00', total_discounts: '0.00', total_tax: '20.00', total_price: '120.00' });
+const paid = () => ({ id: 123, name: '#123', financial_status: 'paid', currency: 'GBP', presentment_currency: 'GBP', taxes_included: false, created_at: '2026-11-24T03:00:00Z', email: 'emma@example.com', customer: { first_name: 'Emma', last_name: 'Example' }, billing_address: {name:'Emma Example',address1:'1 Customer Street',city:'London',country:'United Kingdom',country_code:'GB'}, line_items: [{ id: 11, title: 'Training rack', quantity: 1, price: '100.00', discount_allocations: [], tax_lines: [{ title: 'VAT', rate: 0.2, price: '20.00' }] }], shipping_lines: [], subtotal_price: '100.00', total_discounts: '0.00', total_tax: '20.00', total_price: '120.00' });
 
 async function fixture(t) {
   const store = await createStore({ production: false });
@@ -21,6 +22,7 @@ async function fixture(t) {
   await store.set('uk', 'commerce-restock-uk', { automatic: true });
   const shopify = {
     syncProducts: async () => 0,
+    fetchOrderForInvoice: async () => ({...orderFromWebhook(paid()),sourceUpdatedAt:'2026-11-24T03:00:01.000Z'}),
     contextualAvailability: async () => ({ id: variantId, availableForSale: true, product: { id: 'gid://shopify/Product/1', title: 'Training rack', handle: 'rack' } }),
     graphql: async () => ({ productVariant: { id: variantId, inventoryPolicy: 'DENY', product: { status: 'ACTIVE' }, inventoryItem: { id: 'gid://shopify/InventoryItem/1', tracked: true, inventoryLevels: { nodes: inventory(), pageInfo: { hasNextPage: false } } } } }),
   };
@@ -42,6 +44,7 @@ test('paid and refund deliveries create one immutable source document each', asy
   await store.enqueue('uk', 'webhook', { topic: 'orders/paid', data: paid() }, 'paid-b');
   let result = await runner(5); assert.equal(result.results.filter(value => value.status === 'done').length, 2);
   let docs = await store.list('documents', 'uk'); assert.equal(docs.length, 1); const original = structuredClone(docs[0].snapshot);
+  assert.equal(original.issuedAt,new Date().toISOString().slice(0,10),'newly issued invoices use the actual issuance date');
   const data = { id: 55, order_id: 123, created_at: '2026-11-25', refund_line_items: [{ line_item_id: 11, quantity: 1, subtotal: '50.00', total_tax: '10.00' }], refund_shipping_lines: [], order_adjustments: [], transactions: [{ kind: 'refund', status: 'success', currency: 'GBP', amount: '60.00' }] };
   await store.enqueue('uk', 'webhook', { topic: 'refunds/create', data }, 'refund-a');
   await store.enqueue('uk', 'webhook', { topic: 'refunds/create', data }, 'refund-b');
@@ -50,6 +53,27 @@ test('paid and refund deliveries create one immutable source document each', asy
   assert.deepEqual(docs.find(row => row.snapshot.type === 'invoice').snapshot, original);
   const credit = docs.find(row => row.snapshot.type === 'credit').snapshot;
   assert.equal(credit.totalMinor, -6000); assert.equal(credit.originalInvoiceNumber, original.number);
+});
+
+test('delayed paid events require current eligible data and already issued invoices are reused without refetching', async t => {
+  const {store,shopify}=await fixture(t);
+  await store.set('uk','commerce-documents-uk',{settings:{seller,automaticInvoices:true,automaticEmail:false}});
+  let fetches=0;
+  shopify.fetchOrderForInvoice=async()=>{fetches++;throw Object.assign(new Error('Already refunded Shopify orders require financial review before original invoicing'),{status:422,code:'ORDER_DATA_INCOMPLETE'});};
+  await store.enqueue('uk','webhook',{topic:'orders/paid',data:paid()},'stale-paid');
+  const run=createJobRunner({config,store,shopify});
+  assert.equal((await run(1)).results[0].status,'retry_or_failed');assert.equal(fetches,1);assert.equal((await store.list('documents','uk')).length,0);
+  const issued=await store.createDocument('uk','invoice:123','invoice',number=>createInvoiceSnapshot({order:canonical(),settings:{seller},number}));
+  await store.enqueue('uk','webhook',{topic:'orders/paid',data:{id:123}},'already-issued-paid');
+  const result=(await run(1)).results[0];assert.equal(result.status,'done');assert.equal(result.result.documentId,issued.id);assert.equal(result.result.reused,true);assert.equal(fetches,1);assert.equal((await store.list('documents','uk')).length,1);
+});
+
+test('an old partial seller configuration cannot bypass required legal details in automatic issuance', async t => {
+  const {store,shopify}=await fixture(t);let fetches=0;
+  await store.set('uk','commerce-documents-uk',{settings:{seller:{name:'Example Ltd'},automaticInvoices:true}});
+  shopify.fetchOrderForInvoice=async()=>{fetches++;return canonical();};
+  await store.enqueue('uk','webhook',{topic:'orders/paid',data:paid()},'partial-seller-paid');
+  assert.equal((await createJobRunner({config,store,shopify})(1)).results[0].status,'retry_or_failed');assert.equal(fetches,0);assert.equal((await store.list('documents','uk')).length,0);
 });
 
 test('mail retries reuse the exact message and provider key after a post-send failure', async t => {

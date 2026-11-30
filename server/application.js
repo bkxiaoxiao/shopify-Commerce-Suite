@@ -7,12 +7,13 @@ import {authenticate,assertOrigin,authorizeStore,cookies,fail,safeEqual,sessionC
 import {validateShippingRules,quoteShipping} from './domain/shipping.js';
 import {validateBundles,getRecommendations} from './domain/bundles.js';
 import {publishBundle} from './discounts.js';
-import {validateQuote,createInvoiceSnapshot,renderDocumentHtml} from './domain/documents.js';
+import {validateQuote,createInvoiceSnapshot,renderDocumentHtml,validateManualInvoice,createManualInvoiceSnapshot,validateInvoiceSeller} from './domain/documents.js';
 import {validateSubscription} from './domain/restock.js';
 import {decimalMinor} from './shopify.js';
 import {generatePdf} from './pdf.js';
 import {validateDocumentSettings,validateRestockSettings,resolveRestockLanguage,assertDeliveryReady,deliveryChannel} from './domain/communication-settings.js';
 import {communicationStatus,templatePreview,FLOW_TRIGGERS} from './communication.js';
+import {invoiceOrderId,invoiceOrders,invoiceSellerReady,existingOrderInvoice,orderInvoiceSnapshot} from './invoicing.js';
 
 const uiRoot=resolve(fileURLToPath(new URL('../ui/',import.meta.url)));
 const topics=new Set(['orders/paid','refunds/create','products/update','products/create','products/delete','inventory_levels/update','inventory_levels/connect','inventory_levels/disconnect','app/uninstalled','customers/data_request','customers/redact','shop/redact']);
@@ -46,7 +47,7 @@ export function createApplication({config,store,shopify,runJobs}={}){
     const [state,productRows,documents,subscriptions,jobs,connection,orderRows]=await Promise.all([store.state(id),store.list('products',id),store.list('documents',id),store.list('subscriptions',id),store.list('jobs',id),store.installation(id),store.list('orders',id)]);
     const products=productRows.map(r=>r.data);
     const docValues=documents.map(r=>r.snapshot);
-    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents,orders:orderRows.map(r=>r.data),subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
+    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents,orders:invoiceOrders(orderRows,documents,state[`commerce-documents-${id}`]?.value?.settings||{}),invoiceSetup:{sellerReady:invoiceSellerReady(state[`commerce-documents-${id}`]?.value?.settings||{})},subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
   }
   async function flowState(id){return Object.fromEntries(await Promise.all(Object.values(FLOW_TRIGGERS).map(async handle=>[handle,await store.get(id,`flow-lifecycle:${handle}`,null)])));}
   async function saveSubscription(id,input){
@@ -191,6 +192,7 @@ export function createApplication({config,store,shopify,runJobs}={}){
           const [,id,encodedKey]=stateRoute;authorizeStore(user,id,config);const key=decodeURIComponent(encodedKey);const input=await jsonBody(req);
           if(!Number.isInteger(input.revision)||input.revision<0)fail(400,'revision 必须为非负整数');
           const value=validateState(id,key,input.value,config);
+          if(config.production&&key===`commerce-documents-${id}`&&value.settings.automaticInvoices)validateInvoiceSeller(value.settings);
           if(config.production&&key===`commerce-documents-${id}`&&value.settings.automaticEmail)assertDeliveryReady(config,value.settings,'documents',await flowState(id));
           if(config.production&&key===`commerce-restock-${id}`&&value.automatic)assertDeliveryReady(config,value,'restock',await flowState(id));
           const revision=await store.put(id,key,value,input.revision);
@@ -210,6 +212,63 @@ export function createApplication({config,store,shopify,runJobs}={}){
         }
         if(req.method==='POST'&&action==='connect'){if(!s.domain)fail(412,'请先配置店铺域名');shopify.credentials(s.domain);if(config.shopifyAuthMode==='client_credentials'){const result=await shopify.connectClientCredentials(id);return json(res,200,{connected:true,jobId:result.jobId});}const nonce=randomUUID();await store.nonce(createHash('sha256').update(`handoff:${nonce}`).digest('hex'),id,new Date(Date.now()+60000));const token=signToken({purpose:'oauth-handoff',storeId:id,nonce},config.authSecret,60);return json(res,200,{url:`${config.appUrl}/auth/start?token=${encodeURIComponent(token)}`});}
         if(req.method==='POST'&&action==='sync'){activeInstallation(await store.installation(id));const jobId=await store.enqueue(id,'sync',{resource:'products'});await store.audit(id,'sync.requested',{jobId});return json(res,202,{jobId});}
+        if(req.method==='POST'&&action==='orders/sync'){
+          const result=await store.transaction(async client=>{
+            activeInstallation((await client.query('SELECT * FROM installations WHERE shop_id=$1 FOR UPDATE',[id])).rows[0]);
+            const pending=(await client.query("SELECT id,payload FROM jobs WHERE shop_id=$1 AND kind='sync' AND payload->>'resource'='orders' AND status IN('pending','running') ORDER BY created_at DESC LIMIT 1",[id])).rows[0];
+            if(pending){await client.query("UPDATE app_state SET value=(value - 'lastErrorCode') || jsonb_build_object('status','running','updatedAt',$3::text),revision=revision+1,updated_at=now() WHERE shop_id=$1 AND key='last-order-sync' AND value->>'syncId'=$2 AND value->>'status'='failed'",[id,pending.payload.syncId,new Date().toISOString()]);return {jobId:pending.id,reused:true};}
+            const now=new Date(),until=now.toISOString(),since=new Date(now.getTime()-60*86400000).toISOString(),syncId=randomUUID(),jobId=randomUUID();
+            const state={syncId,since,until,startedAt:until,updatedAt:until,status:'running',complete:false,count:0,reviewRequiredCount:0,cursor:null};
+            await client.query('INSERT INTO app_state(shop_id,key,value) VALUES($1,$2,$3) ON CONFLICT(shop_id,key) DO UPDATE SET value=EXCLUDED.value,revision=app_state.revision+1,updated_at=now()',[id,'last-order-sync',JSON.stringify(state)]);
+            await store.enqueue(id,'sync',{resource:'orders',since,until,syncId},jobId,client);
+            return {jobId,reused:false};
+          });
+          await store.audit(id,'orders.sync_requested',{jobId:result.jobId,reused:result.reused});return json(res,202,result);
+        }
+        if(req.method==='POST'&&action==='invoices/seller/import'){
+          activeInstallation(await store.installation(id));
+          const input=await jsonBody(req,1024);if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).length)fail(400,'Store invoice details are read directly from Shopify');
+          const profile=await shopify.invoiceSellerProfile(id),key=`commerce-documents-${id}`;
+          const current=(await store.pool.query('SELECT value,revision FROM app_state WHERE shop_id=$1 AND key=$2',[id,key])).rows[0];
+          const original=current?.value?.settings||{},prior=original.seller||original.legalEntity||{},seller={};
+          for(const field of ['name','countryCode','email','vatNumber'])seller[field]=typeof prior[field]==='string'&&prior[field].trim()?prior[field]:profile.seller[field]||'';
+          seller.address=Array.isArray(prior.address)&&prior.address.some(line=>String(line).trim())?prior.address:profile.seller.address;
+          const settings=validateDocumentSettings({...original,seller});validateInvoiceSeller(settings);
+          const revision=await store.put(id,key,{settings},current?.revision||0);
+          await store.audit(id,'invoice.seller_imported',{source:'shopify',usedStoreName:profile.usedStoreName===true,vatNumberImported:false});
+          return json(res,200,{seller,revision,source:'shopify',usedStoreName:profile.usedStoreName===true,vatNumberImported:false});
+        }
+        if(req.method==='POST'&&['invoices/from-order/preview','invoices/from-order'].includes(action)){
+          activeInstallation(await store.installation(id));
+          const input=await jsonBody(req,4096);
+          if(!input||typeof input!=='object'||Array.isArray(input)||Object.keys(input).some(key=>!['orderId','expectedUpdatedAt'].includes(key)))fail(400,'Provide a Shopify order ID');
+          const {gid,sourceKey}=invoiceOrderId(input.orderId);
+          const settings=validateDocumentSettings((await store.get(id,`commerce-documents-${id}`,{})).settings||{});
+          const existing=await existingOrderInvoice(store,id,gid);
+          if(existing)return json(res,200,action.endsWith('/preview')?{order:null,sellerReady:invoiceSellerReady(settings),existingDocument:{id:existing.id,number:existing.snapshot.number}}:{document:existing,reused:true});
+          if(!action.endsWith('/preview')&&(typeof input.expectedUpdatedAt!=='string'||!input.expectedUpdatedAt))fail(412,'Preview the current order before issuing an invoice.');
+          const order=await shopify.fetchOrderForInvoice(id,gid);
+          if(invoiceOrderId(order.id).gid!==gid)fail(502,'Shopify returned a different order');
+          if(action.endsWith('/preview'))return json(res,200,{order,sellerReady:invoiceSellerReady(settings),existingDocument:null});
+          if(input.expectedUpdatedAt!==undefined&&(typeof input.expectedUpdatedAt!=='string'||input.expectedUpdatedAt!==order.sourceUpdatedAt))fail(412,'Order changed since preview. Refresh and review it before issuing an invoice.');
+          validateInvoiceSeller(settings);
+          const document=await store.createDocument(id,sourceKey,'invoice',number=>orderInvoiceSnapshot(order,settings,number));
+          await store.audit(id,'invoice.issued_from_order',{documentId:document.id,orderId:gid,sourceOrderUpdatedAt:order.sourceUpdatedAt});
+          return json(res,201,{document,reused:false});
+        }
+        if(req.method==='POST'&&action==='invoices/manual'){
+          const key=safeId(req.headers['idempotency-key']);
+          const input=validateManualInvoice(await jsonBody(req,131072));
+          if(input.currency!==s.currency)fail(400,'Manual invoice currency must match the store currency');
+          const settings=validateDocumentSettings((await store.get(id,`commerce-documents-${id}`,{})).settings||{});
+          validateInvoiceSeller(settings);
+          const canonical=value=>Array.isArray(value)?value.map(canonical):value&&typeof value==='object'?Object.fromEntries(Object.keys(value).sort().map(k=>[k,canonical(value[k])])):value;
+          const requestHash=createHash('sha256').update(JSON.stringify(canonical(input))).digest('hex');
+          const document=await store.createDocument(id,`manual-invoice:${key}`,'invoice',number=>Object.freeze({...createManualInvoiceSnapshot({input,settings,number,issuedAt:new Date().toISOString()}),sourceRequestHash:requestHash}));
+          if(document.snapshot.sourceRequestHash!==requestHash)fail(412,'This creation request was already used for a different invoice. Start a new manual invoice.');
+          await store.audit(id,'invoice.issued_manually',{documentId:document.id});
+          return json(res,201,{document});
+        }
         if(req.method==='POST'&&action==='carrier'){activeInstallation(await store.installation(id));const result=await shopify.registerCarrier(id);await store.audit(id,'carrier.registered',{id:result.id});return json(res,201,{carrier:result});}
         if(req.method==='POST'&&action==='shipping/test'){const input=await jsonBody(req);if(input.currency!==s.currency)fail(400,'请使用店铺本位币进行运费测试');return json(res,200,quoteShipping({...input,rules:await store.get(id,`shipping-rules-${id}`,[])}));}
         if(req.method==='POST'&&action==='quotes'){

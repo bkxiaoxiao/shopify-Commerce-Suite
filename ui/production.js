@@ -1,5 +1,6 @@
 import {t, locale, translateError} from './i18n.js';
 import { renderCommunicationSettings, bindCommunicationSettings, openSettingsSection, documentSettings, restockSettings, channelState } from './communication-settings.js';
+import { renderInvoiceWorkspace, bindInvoiceWorkspace } from './invoice-workspace.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const list = (value) => Array.isArray(value) ? value : [];
@@ -49,16 +50,7 @@ function bundles(ctx) {
     + `<section class="card">${table([t('组合'), t('成员 SKU'), t('优惠配置'), t('状态'), t('操作')], definitions.length ? definitions.map((bundle) => `<tr><td>${escape(bundle.name)}</td><td>${list(bundle.members).map((member) => `${escape(name(member.variantId))} × ${member.quantity || 1}`).join('<br>')}</td><td>${bundle.discountType === 'fixed' ? money(ctx, bundle.discountAmountMinor) : `${bundle.discount || 0}%`}${bundle.discountType === 'buy_x_get_y' ? t('（配件折扣）') : ''}</td><td>${bundle.enabled !== false ? t('已保存配置') : t('已暂停')}<small style="display:block">${escape((()=>{const status=ctx.read(`discount-${bundle.id}`,null);return status?.status==='published'?t('已发布 · {type}',{type:status.kind==='function'?t('Plus 整组优惠'):t('原生买 X 享 Y')}):status?.status==='inactive'?t('结账优惠已停用'):t('结账优惠尚未发布');})())}</small></td><td>${button(`toggle-bundle:${bundle.id}`, bundle.enabled !== false ? t('暂停配置') : t('启用配置'))}${button(`publish-bundle:${bundle.id}`, bundle.enabled !== false ? t('发布结账优惠') : t('同步停用优惠'))}</td></tr>`).join('') : empty(t('尚未创建商品组合。'), 5))}</section><div class="info-note mt-16">${t('保存后点击“发布结账优惠”。整组折扣适用于 Shopify Plus；普通套餐可选择买 X 享 Y。发布后请用完整组合、缺件和额外商品购物车验证。')}</div>`;
 }
 
-function documents(ctx) {
-  const documents = list(data(ctx).documents);
-  const delivery=documentSettings(ctx).delivery;
-  const deliveryReady=channelState(ctx,'documents',delivery.channel).ready;
-  return heading(t('发票与单据'), t('查看已生成的单据；创建报价、下载 PDF 或创建邮件发送任务。'), button('settings-section:invoices', t('模板与渠道设置')) + button('new-quote', t('新建报价单'), false, 'button-primary')) + notice(ctx)
-    + `<section class="card">${table([t('编号'), t('类型'), t('客户'), t('金额'), t('开具时间'), t('操作')], documents.length ? documents.map((document) => {
-      const snapshot = document.snapshot || document;
-      return `<tr><td>${escape(snapshot.number || document.id)}</td><td>${escape({ invoice: t('发票'), quote: t('报价'), credit: t('贷项通知单') }[snapshot.type] || snapshot.type)}</td><td>${escape(snapshot.customer?.name || snapshot.customer?.email || '—')}</td><td>${money(ctx, snapshot.totalMinor ?? snapshot.totals?.totalMinor, snapshot.currency)}</td><td>${escape(when(snapshot.issuedAt))}</td><td><div class="row-actions">${button(`pdf:${document.id}`, t('下载 PDF'))}${button(`send-document:${document.id}`, t(delivery.channel==='shopify_flow'?'发送至 Flow':'发送邮件'),!deliveryReady)}</div></td></tr>`;
-    }).join('') : empty(t('尚无真实单据。可以创建报价单，或连接店铺后接收付款订单事件。'), 6))}</section>`;
-}
+function documents(ctx) { return renderInvoiceWorkspace(ctx); }
 
 function restock(ctx) {
   const subscriptions = list(data(ctx).subscriptions);
@@ -177,4 +169,5 @@ export function bindProductionPage(ctx, page) {
     } catch (error) { actionError(ctx, error); }
   }));
   if(page==='settings'&&document.querySelector('#communication-panel'))bindCommunicationSettings(ctx);
+  if(page==='documents'&&document.querySelector('#invoice-workspace'))bindInvoiceWorkspace(ctx);
 }
