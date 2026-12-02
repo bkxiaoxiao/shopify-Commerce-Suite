@@ -178,16 +178,31 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
     await store.pool.query("UPDATE jobs SET payload=jsonb_set(payload,'{flowDelivery}',$3::jsonb) WHERE id=$1 AND lease_token=$2 AND status='running'", [job.id, job.lease_token, JSON.stringify({ ...attempt, status: 'accepted', acceptedAt })]);
     return { accepted: true, acceptedAt };
   }
+  function deliveryDocumentVersion(job) {
+    if (!Object.hasOwn(job.payload, 'documentVersion')) return undefined;
+    const version = job.payload.documentVersion;
+    if (!Number.isSafeInteger(version) || version < 0 || version > 2147483647) throw new Error('Invalid document delivery version');
+    return version;
+  }
   function documentLink(job, documentId) {
     const issued = Math.floor(new Date(job.created_at).getTime() / 1000);
     if (!Number.isFinite(issued) || issued > Date.now() / 1000 + 60 || issued + 7 * 86400 <= Date.now() / 1000) throw Object.assign(new Error('The document download window expired; create a new delivery request after review'), { code: 'DELIVERY_WINDOW_EXPIRED' });
-    const data = Buffer.from(JSON.stringify({ purpose: 'document-download', shopId: job.shop_id, documentId, exp: issued + 7 * 86400, iat: issued })).toString('base64url');
+    const version = deliveryDocumentVersion(job);
+    const grant = { purpose: 'document-download', shopId: job.shop_id, documentId, exp: issued + 7 * 86400, iat: issued };
+    if (version !== undefined) grant.documentVersion = version;
+    const data = Buffer.from(JSON.stringify(grant)).toString('base64url');
     const token = `${data}.${createHmac('sha256', config.authSecret).update(data).digest('base64url')}`;
     return `${config.appUrl}/public/documents/${encodeURIComponent(job.shop_id)}/${encodeURIComponent(documentId)}?token=${encodeURIComponent(token)}`;
   }
   async function documentEmail(job) {
     await active(job.shop_id);
-    const document = await store.document(job.shop_id, job.payload.documentId);
+    const version = deliveryDocumentVersion(job);
+    // Existing jobs continue to use the original issued snapshot. New sends
+    // pin the version selected when queued, even if another version is later
+    // regenerated before delivery or a retry.
+    const document = version === undefined
+      ? await store.document(job.shop_id, job.payload.documentId)
+      : await store.documentVersion(job.shop_id, job.payload.documentId, version);
     if (!document) throw new Error('Document no longer exists');
     const snapshot = document.snapshot;
     const to = email(job.payload.to ?? snapshot.customer.email);

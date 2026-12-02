@@ -13,7 +13,7 @@ import {decimalMinor} from './shopify.js';
 import {generatePdf} from './pdf.js';
 import {validateDocumentSettings,validateRestockSettings,resolveRestockLanguage,assertDeliveryReady,deliveryChannel} from './domain/communication-settings.js';
 import {communicationStatus,templatePreview,FLOW_TRIGGERS} from './communication.js';
-import {invoiceOrderId,invoiceOrders,invoiceSellerReady,existingOrderInvoice,orderInvoiceSnapshot} from './invoicing.js';
+import {invoiceOrderId,invoiceOrders,invoiceSellerReady,existingOrderInvoice,orderInvoiceSnapshot,regeneratedInvoiceSnapshot} from './invoicing.js';
 
 const uiRoot=resolve(fileURLToPath(new URL('../ui/',import.meta.url)));
 const topics=new Set(['orders/paid','refunds/create','products/update','products/create','products/delete','inventory_levels/update','inventory_levels/connect','inventory_levels/disconnect','app/uninstalled','customers/data_request','customers/redact','shop/redact']);
@@ -60,6 +60,20 @@ export function createApplication({config,store,shopify,runJobs}={}){
     return {mode:config.mode,stores:visibleStores(config,user),state,products,documents:documentList,orders:invoiceOrders(orderRows,documents,state[`commerce-documents-${id}`]?.value?.settings||{}),invoiceSetup:{sellerReady:invoiceSellerReady(state[`commerce-documents-${id}`]?.value?.settings||{})},subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
   }
   async function flowState(id){return Object.fromEntries(await Promise.all(Object.values(FLOW_TRIGGERS).map(async handle=>[handle,await store.get(id,`flow-lifecycle:${handle}`,null)])));}
+  async function regenerationPreview(id,documentId){
+    const document=await store.activeDocument(id,documentId);if(!document)fail(404,'Document not found');
+    if(document.snapshot.type!=='invoice')fail(400,'Only invoices can be regenerated');
+    const row=(await store.pool.query('SELECT value,revision FROM app_state WHERE shop_id=$1 AND key=$2',[id,`commerce-documents-${id}`])).rows[0];
+    const settings=validateDocumentSettings(row?.value?.settings||{});
+    let order=null;
+    if(document.snapshot.orderId){
+      activeInstallation(await store.installation(id));
+      const {gid}=invoiceOrderId(document.snapshot.orderId);order=await shopify.fetchOrderForInvoice(id,gid);
+      if(typeof order.sourceUpdatedAt!=='string'||!order.sourceUpdatedAt)fail(422,'The order preview is missing its update time. Refresh it and try again.');
+    }
+    const snapshot=regeneratedInvoiceSnapshot(document.snapshot,settings,order);
+    return {documentId:document.id,documentVersion:document.version,settingsRevision:row?.revision??0,orderUpdatedAt:order?.sourceUpdatedAt??null,snapshot,html:renderDocumentHtml(snapshot),source:order?'shopify':'manual'};
+  }
   async function saveSubscription(id,input){
     const preferences=validateRestockSettings(await store.get(id,`commerce-restock-${id}`,{}));
     const subscription=validateSubscription({...input,language:resolveRestockLanguage(preferences,input.language)});
@@ -144,7 +158,8 @@ export function createApplication({config,store,shopify,runJobs}={}){
         const grant=verifyToken(url.searchParams.get('token'),config.authSecret);
         if(grant.purpose!=='document-download'||grant.shopId!==id||grant.documentId!==documentId)fail(401,'Invalid document download link');
         activeInstallation(await store.installation(id));
-        const document=await store.document(id,documentId);if(!document)fail(404,'Document not found');
+        if(Object.hasOwn(grant,'documentVersion')&&(!Number.isSafeInteger(grant.documentVersion)||grant.documentVersion<0||grant.documentVersion>2147483647))fail(401,'Invalid document download version');
+        const document=Object.hasOwn(grant,'documentVersion')?await store.documentVersion(id,documentId,grant.documentVersion):await store.document(id,documentId);if(!document)fail(404,'Document not found');
         const filename=String(document.snapshot.number).replace(/[^A-Za-z0-9._-]/g,'_');
         res.setHeader('Referrer-Policy','no-referrer');res.setHeader('X-Robots-Tag','noindex, nofollow');
         return send(res,200,'application/pdf',await generatePdf(document.snapshot),{'Cache-Control':'private, no-store','Content-Disposition':`attachment; filename="${filename}.pdf"`});
@@ -301,13 +316,39 @@ export function createApplication({config,store,shopify,runJobs}={}){
           const document=await store.createDocument(id,`quote:${key}`,'quote',number=>createInvoiceSnapshot({order:quote,settings,number,type:'quote'}));
           await store.audit(id,'quote.created',{documentId:document.id});return json(res,201,{document});
         }
+        const regenerationRoute=action.match(/^documents\/([A-Za-z0-9-]+)\/regenerate(\/preview)?$/);
+        if(req.method==='POST'&&regenerationRoute){
+          const documentId=regenerationRoute[1],input=await jsonBody(req,4096);
+          if(!input||typeof input!=='object'||Array.isArray(input))fail(400,'Invalid invoice regeneration request');
+          if(regenerationRoute[2]){
+            if(Object.keys(input).length)fail(400,'Regeneration preview does not accept invoice overrides');
+            return json(res,200,await regenerationPreview(id,documentId));
+          }
+          const fields=['expectedDocumentVersion','expectedSettingsRevision','expectedOrderUpdatedAt'];
+          if(Object.keys(input).some(key=>!fields.includes(key))||fields.some(key=>!Object.hasOwn(input,key))||!Number.isSafeInteger(input.expectedDocumentVersion)||input.expectedDocumentVersion<0||input.expectedDocumentVersion>2147483647||!Number.isSafeInteger(input.expectedSettingsRevision)||input.expectedSettingsRevision<0||input.expectedSettingsRevision>2147483647||!(input.expectedOrderUpdatedAt===null||typeof input.expectedOrderUpdatedAt==='string'&&input.expectedOrderUpdatedAt))fail(400,'Preview the invoice before regenerating it');
+          const requestKey=safeId(req.headers['idempotency-key']),requestHash=createHash('sha256').update(JSON.stringify(fields.map(key=>input[key]))).digest('hex');
+          const replay=await store.regenerationRequest(id,documentId,requestKey);
+          if(replay){
+            if(replay.request_hash!==requestHash)fail(412,'This regeneration request was already used for different inputs');
+            return json(res,200,{document:await store.documentVersion(id,documentId,replay.version),reused:true});
+          }
+          const preview=await regenerationPreview(id,documentId);
+          if(preview.documentVersion!==input.expectedDocumentVersion)fail(409,'Invoice changed since preview. Refresh and review it again.');
+          if(preview.settingsRevision!==input.expectedSettingsRevision)fail(409,'Invoice settings changed since preview. Refresh and review it again.');
+          if(preview.orderUpdatedAt!==input.expectedOrderUpdatedAt)fail(409,'Order changed since regeneration preview. Refresh and review it again.');
+          const result=await store.saveDocumentRevision(id,documentId,{requestKey,requestHash,...input,snapshot:preview.snapshot});
+          if(!result.reused)await store.audit(id,'invoice.regenerated',{documentId,version:result.document.version,settingsRevision:preview.settingsRevision});
+          return json(res,200,result);
+        }
         const docRoute=action.match(/^documents\/([A-Za-z0-9-]+)\.(pdf|html)$/);
-        if(req.method==='GET'&&docRoute){const document=await store.document(id,docRoute[1]);if(!document)fail(404,'单据不存在');
+        if(req.method==='GET'&&docRoute){
+          const version=url.searchParams.get('version');if(version!==null&&(!/^(?:0|[1-9]\d*)$/.test(version)||!Number.isSafeInteger(Number(version))||Number(version)>2147483647))fail(400,'Invalid document version');
+          const document=version===null?await store.activeDocument(id,docRoute[1]):await store.documentVersion(id,docRoute[1],Number(version));if(!document)fail(404,'单据不存在');
           if(docRoute[2]==='html')return send(res,200,'text/html; charset=utf-8',renderDocumentHtml(document.snapshot));
           return send(res,200,'application/pdf',await generatePdf(document.snapshot),{'Content-Disposition':`attachment; filename="${document.snapshot.number}.pdf"`});
         }
         const mailRoute=action.match(/^documents\/([A-Za-z0-9-]+)\/send$/);
-        if(req.method==='POST'&&mailRoute){const settings=validateDocumentSettings((await store.get(id,`commerce-documents-${id}`,{})).settings||{});assertDeliveryReady(config,settings,'documents',await flowState(id));const document=await store.document(id,mailRoute[1]);if(!document)fail(404,'单据不存在');const input=await jsonBody(req,4096),to=assertEmail(input.to||document.snapshot.customer.email);const requestKey=req.headers['idempotency-key']?safeId(req.headers['idempotency-key']):randomUUID();const channel=deliveryChannel(settings,'documents');const jobId=await store.enqueue(id,'document-email',{documentId:document.id,to,channel},`document-mail:${id}:${document.id}:${requestKey}`);await store.audit(id,'document.send_requested',{documentId:document.id,jobId,channel});return json(res,202,{jobId,channel});}
+        if(req.method==='POST'&&mailRoute){const settings=validateDocumentSettings((await store.get(id,`commerce-documents-${id}`,{})).settings||{});assertDeliveryReady(config,settings,'documents',await flowState(id));const document=await store.activeDocument(id,mailRoute[1]);if(!document)fail(404,'单据不存在');const input=await jsonBody(req,4096),to=assertEmail(input.to||document.snapshot.customer.email);const requestKey=req.headers['idempotency-key']?safeId(req.headers['idempotency-key']):randomUUID();const channel=deliveryChannel(settings,'documents');const jobId=await store.enqueue(id,'document-email',{documentId:document.id,documentVersion:document.version,to,channel},`document-mail:${id}:${document.id}:${requestKey}`);await store.audit(id,'document.send_requested',{documentId:document.id,documentVersion:document.version,jobId,channel});return json(res,202,{jobId,channel});}
         if(req.method==='POST'&&action==='subscriptions'){const subscription=await saveSubscription(id,await jsonBody(req,16384));return json(res,201,{subscription});}
         const retry=action.match(/^jobs\/(.+)\/retry$/);
         if(req.method==='POST'&&retry){const jobId=decodeURIComponent(retry[1]);const prior=(await store.pool.query('SELECT kind,payload FROM jobs WHERE shop_id=$1 AND id=$2',[id,jobId])).rows[0];if(prior&&['document-email','restock-email'].includes(prior.kind)&&prior.payload.deliveryStartedAt&&Date.now()-Date.parse(prior.payload.deliveryStartedAt)>23*3600000)fail(409,'邮件已超出提供方的安全幂等窗口，请先核对发送记录，再通过单据发送创建新任务');const {rows}=await store.pool.query("UPDATE jobs SET status='pending',attempts=0,run_at=now(),last_error=NULL,lease_token=NULL,lease_until=NULL WHERE shop_id=$1 AND id=$2 AND status='failed' RETURNING id",[id,jobId]);if(!rows.length)fail(409,'仅可重试已失败任务');await store.audit(id,'job.retried',{jobId});return json(res,202,{jobId});}

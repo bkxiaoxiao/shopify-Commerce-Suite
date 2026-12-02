@@ -38,3 +38,25 @@ export function orderInvoiceSnapshot(order, settings, number) {
   const snapshot = createInvoiceSnapshot({ order, settings: { ...settings, issuedAt: new Date().toISOString() }, number });
   return Object.freeze({ ...snapshot, source: 'shopify', sourceOrderUpdatedAt: order.sourceUpdatedAt });
 }
+
+/** Refresh rendering and source data while retaining the issued identity. */
+export function regeneratedInvoiceSnapshot(original,settings,latestOrder=null){
+  if(!original||original.type!=='invoice')fail(400,'Only invoices can be regenerated');
+  validateInvoiceSeller(settings);
+  let order;
+  if(latestOrder){
+    if(invoiceOrderId(latestOrder.id).gid!==invoiceOrderId(original.orderId).gid)fail(502,'Shopify returned a different order');
+    if(latestOrder.currency!==original.currency)fail(422,'Regeneration cannot change the invoice currency');
+    order={...latestOrder,id:original.orderId,name:original.orderReference,supplyDate:original.supplyDate};
+  }else{
+    // Manual invoices have no live order to fetch. Reconstruct exact stored
+    // line totals rather than multiplying potentially rounded unit prices.
+    order={id:original.orderId,name:original.orderReference,currency:original.currency,shopCurrency:original.shopCurrency,customer:original.customer,customerLocale:original.language,taxesIncluded:original.taxesIncluded,
+      lineItems:original.lines.map(line=>({...line,lineTotalMinor:line.netMinor+(original.taxesIncluded?line.taxMinor:0)+line.discountMinor})),
+      shippingMinor:original.totals.shippingNetMinor+(original.taxesIncluded?original.totals.shippingTaxMinor:0),shippingTaxMinor:original.totals.shippingTaxMinor,otherChargesMinor:original.totals.otherChargesMinor,totalMinor:original.totalMinor,
+      shippingAddress:original.shippingAddress,paymentStatus:original.paymentStatus,orderDate:original.orderDate,supplyDate:original.supplyDate,note:original.note};
+  }
+  const legacyFinancial={...(original.vatInGbpMinor!=null?{vatInGbpMinor:original.vatInGbpMinor}:{}),...(original.vatConversion?{vatConversion:original.vatConversion}:{})};
+  const refreshed=createInvoiceSnapshot({order,settings:{...legacyFinancial,...settings,issuedAt:original.issuedAt},number:original.number});
+  return Object.freeze({...refreshed,source:latestOrder?'shopify':original.source??'manual',...(latestOrder?{sourceOrderUpdatedAt:latestOrder.sourceUpdatedAt}:{}),...(original.sourceRequestHash?{sourceRequestHash:original.sourceRequestHash}:{})});
+}

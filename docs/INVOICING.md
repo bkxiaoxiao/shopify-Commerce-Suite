@@ -101,5 +101,26 @@ Each manual line uses `{title, sku?, quantity, unitPriceMinor, taxMinor}`. Tax
 amounts are line totals, not per-unit amounts. The API also accepts an explicit
 `taxRate` and validates its reconciliation when both values are supplied.
 
+## Regenerate an existing invoice
+
+**Regenerate** appears beside invoiced Shopify orders and issued invoices.
+It prepares a new version using the latest saved company details and PDF
+template. Shopify invoices fetch the current complete order again; manual
+invoices retain their recorded customer and financial data. The invoice number,
+document identity and original issue date remain the same. No number is
+allocated and no message is sent by this action.
+
+Review the preview, then confirm regeneration. The server checks the order
+update time, settings revision and document version again before saving. A
+changed preview is rejected and can be refreshed. Repeated confirmation with
+the same idempotency key creates only one version. Original snapshots remain
+unchanged; protected downloads and the document list use the latest version.
+Previously queued messages and previously sent public links stay bound to
+their original versions. New sends refer to the version selected when queued.
+
+The existing complete-order checks still apply. Orders with unreconciled
+financial edits, refunds, cancellations or incomplete data require review;
+regeneration never substitutes a stale cached order after a fetch failure.
+
 References: [Shopify Order access and fields](https://shopify.dev/docs/api/admin-graphql/2026-10/objects/Order),
 [orders query](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/orders).

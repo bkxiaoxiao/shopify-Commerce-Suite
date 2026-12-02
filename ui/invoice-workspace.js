@@ -25,6 +25,18 @@ registerTranslations({
   '已作废': 'Voided',
   '客户资料未提供': 'Customer unavailable',
   '从订单生成发票': 'Generate invoice',
+  '重新生成': 'Regenerate',
+  '检查并重新生成发票': 'Review and regenerate invoice',
+  '确认重新生成': 'Regenerate invoice',
+  '正在重新生成…': 'Regenerating…',
+  '刷新重新生成预览': 'Refresh preview',
+  '沿用发票编号': 'Keep invoice number',
+  '最新发票预览': 'Latest invoice preview',
+  '将使用最新 Shopify 订单、模板和公司资料重新生成 PDF；保留原编号及旧版本，不会发送邮件。': 'Regenerate the PDF using the latest Shopify order, template and company details. Keep the original number and previous version. No email will be sent.',
+  '手动发票使用已保存的商品和金额，更新为最新模板及公司资料；保留原编号及旧版本，不会发送邮件。': 'Keep the saved manual-invoice items and amounts, and apply the latest template and company details. Keep the original number and previous version. No email will be sent.',
+  '订单、模板或公司资料变化后，请刷新预览再重新生成。': 'If the order, template or company details change, refresh this preview before regenerating.',
+  '重新生成预览暂时不可用，请刷新后重试。': 'The regeneration preview is unavailable. Refresh and try again.',
+  '发票已重新生成：{number}': 'Invoice regenerated: {number}',
   '开票日期': 'Invoice date',
   '订单日期': 'Order date',
   '发票': 'Invoice',
@@ -116,6 +128,20 @@ const errorCopy = {
   'Preview the current order before issuing an invoice.':'请先预览当前订单，再签发发票。',
   'Manual invoice currency must match the store currency':'手动发票币种必须与店铺币种一致',
   'This creation request was already used for a different invoice. Start a new manual invoice.':'此创建请求已用于另一张发票，请重新打开手动发票表单。',
+  'Invoice changed since preview. Refresh and review it again.':'发票在预览后发生变化，请刷新预览并重新核对。',
+  'Invoice settings changed since preview. Refresh and review it again.':'模板或开票资料在预览后发生变化，请刷新预览并重新核对。',
+  'Order changed since regeneration preview. Refresh and review it again.':'订单在重新生成预览后发生变化，请刷新预览并重新核对。',
+  'This regeneration request was already used for different inputs':'此重新生成请求已用于其他预览，请刷新预览后重试。',
+  'Preview the invoice before regenerating it':'请先预览并核对发票，再重新生成。',
+  'Only invoices can be regenerated':'只能重新生成发票。',
+  'Regeneration cannot change the invoice currency':'重新生成时不能更改原发票的币种。',
+  'Invalid document version':'单据版本无效，请刷新后重试。',
+  'Invoice version range is exhausted':'发票版本已达到支持上限，请联系管理员。',
+  'Regeneration must preserve the invoice identity, number, currency and issue date':'重新生成必须保留原发票的订单、编号、币种和开票日期。',
+  'The order preview is missing its update time. Refresh it and try again.':'订单预览缺少更新时间，请刷新后重试。',
+  'Invalid invoice regeneration request':'发票重新生成请求无效，请刷新预览后重试。',
+  'Regeneration preview does not accept invoice overrides':'重新生成预览不能手动覆盖发票数据。',
+  'Shopify returned a different order':'Shopify 返回的订单不一致，请刷新预览后重试。',
   'Choose a valid Shopify order':'请选择有效的 Shopify 订单',
   'The Shopify order is not currently paid':'此 Shopify 订单尚未付清',
   'Shopify order lifecycle data is incomplete':'Shopify 订单状态资料不完整',
@@ -171,7 +197,7 @@ function orderList(ctx){
   const rows=visible.length?visible.map(order=>{
     const state=eligibility(ctx,order),payment=String(order.financialStatus||'').toLowerCase();
     const invoice=order.invoice;
-    return `<tr><td><strong>${esc(order.name||order.id)}</strong></td><td>${esc(date(order.createdAt||order.issuedAt))}</td><td>${esc(order.customer?.name||t('客户资料未提供'))}${order.customer?.email?`<small class="invoice-cell-detail">${esc(order.customer.email)}</small>`:''}</td><td><span class="badge badge-${payment==='paid'?'success':'neutral'}">${esc(t(caption(payment)))}</span></td><td>${esc(money(order.totalMinor,order.currency||ctx.runtime.currentStore?.currency||'EUR'))}</td><td>${invoice?`<strong>${esc(invoice.number)}</strong>`:t('尚未开票')}</td><td>${invoice?button(`download:${invoice.id}`,'下载 PDF'):button(`issue-order:${order.id}`,'从订单生成发票',!state.eligible,true)}${!invoice&&state.reason?`<small class="invoice-cell-detail invoice-review-reason" title="${esc(state.reason)}">${esc(reasonText(state.reason))}</small>`:''}</td></tr>`;
+    return `<tr><td><strong>${esc(order.name||order.id)}</strong></td><td>${esc(date(order.createdAt||order.issuedAt))}</td><td>${esc(order.customer?.name||t('客户资料未提供'))}${order.customer?.email?`<small class="invoice-cell-detail">${esc(order.customer.email)}</small>`:''}</td><td><span class="badge badge-${payment==='paid'?'success':'neutral'}">${esc(t(caption(payment)))}</span></td><td>${esc(money(order.totalMinor,order.currency||ctx.runtime.currentStore?.currency||'EUR'))}</td><td>${invoice?`<strong>${esc(invoice.number)}</strong>`:t('尚未开票')}</td><td>${invoice?`<div class="row-actions invoice-row-actions">${button(`download:${invoice.id}`,'下载 PDF')}${button(`regenerate:${invoice.id}`,'重新生成',!sellerReady(ctx)||records(ctx).connection?.connected!==true)}</div>`:button(`issue-order:${order.id}`,'从订单生成发票',!state.eligible,true)}${!invoice&&state.reason?`<small class="invoice-cell-detail invoice-review-reason" title="${esc(state.reason)}">${esc(reasonText(state.reason))}</small>`:''}</td></tr>`;
   }).join(''):`<tr><td colspan="7"><div class="empty-state">${t(orders(ctx).length?'没有符合筛选条件的订单。':'尚无已导入订单。刷新 Shopify 订单后即可从订单开票。')}</div></td></tr>`;
   return `<div class="table-wrap"><table class="data-table">${orderHeading()}<tbody>${rows}</tbody></table></div><div class="invoice-pagination"><span>${t('第 {from}–{to} 条，共 {count} 条',{from:filtered.length?(page-1)*PAGE_SIZE+1:0,to:Math.min(page*PAGE_SIZE,filtered.length),count:filtered.length})}</span><div>${button('previous-page','上一页',page<=1)}${button('next-page','下一页',page>=maxPage)}</div></div>`;
 }
@@ -184,7 +210,7 @@ function documentsView(ctx){
   const rows=documents(ctx).length?documents(ctx).map(document=>{
     const snapshot=document.snapshot||document;
     const source=snapshot.source==='manual'||!/^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(String(snapshot.orderId||''))?'手动':'Shopify 订单来源';
-    return `<tr><td><strong>${esc(snapshot.number||document.id)}</strong></td><td>${esc(t({invoice:'发票',quote:'报价',credit:'贷项通知单'}[snapshot.type]||snapshot.type))}</td><td>${t(source)}</td><td>${esc(snapshot.customer?.name||snapshot.customer?.email||'—')}</td><td>${esc(money(snapshot.totalMinor??snapshot.totals?.totalMinor,snapshot.currency||ctx.runtime.currentStore?.currency||'EUR'))}</td><td>${esc(date(snapshot.issuedAt))}</td><td><div class="row-actions">${button(`download:${document.id}`,'下载 PDF')}<button type="button" class="button" data-production="send-document:${esc(document.id)}" ${ready?'':'disabled'}>${t(delivery.channel==='shopify_flow'?'发送至 Flow':'发送邮件')}</button></div></td></tr>`;
+    return `<tr><td><strong>${esc(snapshot.number||document.id)}</strong></td><td>${esc(t({invoice:'发票',quote:'报价',credit:'贷项通知单'}[snapshot.type]||snapshot.type))}</td><td>${t(source)}</td><td>${esc(snapshot.customer?.name||snapshot.customer?.email||'—')}</td><td>${esc(money(snapshot.totalMinor??snapshot.totals?.totalMinor,snapshot.currency||ctx.runtime.currentStore?.currency||'EUR'))}</td><td>${esc(date(snapshot.issuedAt))}</td><td><div class="row-actions invoice-row-actions">${button(`download:${document.id}`,'下载 PDF')}${snapshot.type==='invoice'?button(`regenerate:${document.id}`,'重新生成',!sellerReady(ctx)||source==='Shopify 订单来源'&&records(ctx).connection?.connected!==true):''}<button type="button" class="button" data-production="send-document:${esc(document.id)}" ${ready?'':'disabled'}>${t(delivery.channel==='shopify_flow'?'发送至 Flow':'发送邮件')}</button></div></td></tr>`;
   }).join(''):`<tr><td colspan="7"><div class="empty-state">${t('尚无已生成单据。先从 Shopify 订单开票，或手动创建发票。')}</div></td></tr>`;
   return `<section class="card"><div class="table-wrap"><table class="data-table"><thead><tr>${['编号','类型','来源','客户','金额','开具时间','操作'].map(label=>`<th>${t(label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
 }
@@ -222,6 +248,31 @@ async function syncOrders(ctx,automatic=false){
   finally{requesting.delete(ctx.store);if(stillVisible(ctx))ctx.navigate('documents');}
 }
 async function download(ctx,id){const blob=await ctx.api(`${endpoint(ctx)}/documents/${encodeURIComponent(id)}.pdf`,{responseType:'blob'});const url=URL.createObjectURL(blob),anchor=document.createElement('a');anchor.href=url;anchor.download=`invoice-${id}.pdf`;anchor.click();setTimeout(()=>URL.revokeObjectURL(url),60000);}
+
+export async function regenerateInvoice(ctx,id){
+  const preview=await ctx.api(`${endpoint(ctx)}/documents/${encodeURIComponent(id)}/regenerate/preview`,{method:'POST',body:{}});
+  const snapshot=preview.snapshot;
+  if(preview.documentId!==id||snapshot?.type!=='invoice'||!snapshot.number||typeof preview.html!=='string'||!preview.html.trim()||!Number.isInteger(preview.documentVersion)||preview.documentVersion<0||!Number.isInteger(preview.settingsRevision)||preview.settingsRevision<0||!['shopify','manual'].includes(preview.source)||preview.source==='shopify'&&(typeof preview.orderUpdatedAt!=='string'||!preview.orderUpdatedAt))throw new Error(t('重新生成预览暂时不可用，请刷新后重试。'));
+  const idempotencyKey=crypto.randomUUID();
+  let saving=false;
+  const explanation=preview.source==='shopify'?'将使用最新 Shopify 订单、模板和公司资料重新生成 PDF；保留原编号及旧版本，不会发送邮件。':'手动发票使用已保存的商品和金额，更新为最新模板及公司资料；保留原编号及旧版本，不会发送邮件。';
+  ctx.openModal(t('检查并重新生成发票'),`<div class="invoice-order-review invoice-regeneration-review"><div class="invoice-regeneration-number"><span>${t('沿用发票编号')}</span><strong>${esc(snapshot.number)}</strong></div><p class="invoice-no-email">${t(explanation)}</p><iframe class="invoice-regeneration-frame" title="${t('最新发票预览')}" sandbox="" referrerpolicy="no-referrer" srcdoc="${esc(preview.html)}"></iframe><p class="modal-description">${t('订单、模板或公司资料变化后，请刷新预览再重新生成。')}</p><button type="button" class="button" id="invoice-regenerate-refresh">${t('刷新重新生成预览')}</button></div>`,async()=>{
+    if(saving)return false;
+    saving=true;
+    const save=document.querySelector('#modal-save');if(save){save.disabled=true;save.textContent=t('正在重新生成…');save.setAttribute('aria-busy','true');}
+    const reload=document.querySelector('#invoice-regenerate-refresh');if(reload)reload.disabled=true;
+    try{
+      const result=await ctx.api(`${endpoint(ctx)}/documents/${encodeURIComponent(id)}/regenerate`,{method:'POST',headers:{'Idempotency-Key':idempotencyKey},body:{expectedDocumentVersion:preview.documentVersion,expectedSettingsRevision:preview.settingsRevision,expectedOrderUpdatedAt:preview.orderUpdatedAt??null}});
+      await refresh(ctx);ctx.toast(t('发票已重新生成：{number}',{number:result.document?.snapshot?.number||snapshot.number}));
+    }finally{saving=false;if(reload?.isConnected)reload.disabled=false;if(save?.isConnected){save.disabled=false;save.textContent=t('确认重新生成');save.removeAttribute('aria-busy');}}
+  });
+  const save=document.querySelector('#modal-save');if(save)save.textContent=t('确认重新生成');
+  document.querySelector('#invoice-regenerate-refresh')?.addEventListener('click',async event=>{
+    if(saving)return;
+    const button=event.currentTarget;button.disabled=true;button.setAttribute('aria-busy','true');
+    try{await regenerateInvoice(ctx,id);}catch(error){fail(ctx,error);}finally{if(button.isConnected){button.disabled=false;button.removeAttribute('aria-busy');}}
+  });
+}
 
 export function readonlyOrder(order){
   const currency=order.currency,lines=order.lineItems||[];
@@ -293,6 +344,7 @@ function bindList(ctx){document.querySelectorAll('#invoice-workspace [data-invoi
     if(action==='sync-orders'){await syncOrders(ctx);return;}
     if(action==='issue-order'){await orderInvoice(ctx,id);return;}
     if(action==='download'){await download(ctx,id);return;}
+    if(action==='regenerate'){await regenerateInvoice(ctx,id);return;}
     if(action==='previous-page'||action==='next-page'){page+=action==='next-page'?1:-1;document.querySelector('#invoice-order-list').innerHTML=orderList(ctx);bindList(ctx);}
   }catch(error){fail(ctx,error);}finally{if(element.isConnected)element.disabled=false;}
 });});}
