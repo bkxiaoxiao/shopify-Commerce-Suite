@@ -1,6 +1,7 @@
 import {t, locale, translateError} from './i18n.js';
 import { renderCommunicationSettings, bindCommunicationSettings, openSettingsSection, documentSettings, restockSettings, channelState } from './communication-settings.js';
 import { renderInvoiceWorkspace, bindInvoiceWorkspace } from './invoice-workspace.js';
+import {paginateRows,paginationMarkup,bindPagination} from './pagination.js';
 
 const escape = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const list = (value) => Array.isArray(value) ? value : [];
@@ -14,6 +15,7 @@ const notice = (ctx) => `<div class="info-note" style="margin-bottom:20px">${ctx
 const heading = (title, description, actions = '') => `<div class="page-heading"><div><h1>${title}</h1><p class="page-description">${description}</p></div><div class="page-actions">${actions}</div></div>`;
 const empty = (message, span = 1) => `<tr><td colspan="${span}"><div class="empty-state">${message}</div></td></tr>`;
 const table = (headers, rows) => `<div class="table-wrap"><table class="data-table"><thead><tr>${headers.map((header) => `<th>${header}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>`;
+const pagedTable = (ctx,key,headers,rows,renderRow,emptyMessage,label) => {const page=paginateRows(ctx.store,key,rows);return table(headers,page.items.length?page.items.map(renderRow).join(''):empty(emptyMessage,headers.length))+paginationMarkup(key,page,label);};
 const button = (action, label, disabled = false, className = '') => `<button class="button ${className}" ${disabled ? 'disabled' : ''} data-production="${action}">${label}</button>`;
 const field = (name, label, value = '', attributes = '') => `<label class="field">${label}<input class="input" name="${name}" value="${escape(value)}" ${attributes}></label>`;
 
@@ -38,7 +40,7 @@ function overview(ctx, analytics = false) {
 function shipping(ctx) {
   const rules = list(ctx.read(stateKey(ctx, 'shipping-rules'), []));
   return heading(t('运费管理'), t('配置国家、邮编和重量费率；通过真实报价接口验证。'), button('new-rule', t('新建规则'), false, 'button-primary') + button('test-shipping', t('运费试算')) + button('register-carrier', t('注册结账运费'), !data(ctx).connection?.connected)) + notice(ctx)
-    + `<section class="card">${table([t('规则名称'), t('目的地'), t('类型 / 重量'), t('费用'), t('状态'), t('操作')], rules.length ? rules.map((rule) => `<tr><td>${escape(rule.name)}</td><td>${escape(list(rule.countries).join(', '))}<small style="display:block">${escape(list(rule.postcodes).join(', ') || t('按国家覆盖'))}</small></td><td>${escape(t({weight:'重量区间固定价',flat:'固定运费',threshold:'满额免运费',remote:'偏远附加费',blocked:'禁运地区'}[rule.kind]||rule.kind))}${rule.max !== undefined ? ` · (${rule.min || 0}, ${rule.max}] kg` : ''}</td><td>${ctx.money(rule.price ?? Number(rule.priceMinor || 0) / 100)}</td><td>${rule.enabled !== false ? t('已启用配置') : t('已暂停')}</td><td><div class="row-actions">${button(`edit-rule:${rule.id}`, t('编辑'))}${button(`toggle-rule:${rule.id}`, rule.enabled !== false ? t('暂停') : t('启用'))}</div></td></tr>`).join('') : empty(t('尚无配送规则。请新建规则，并在试算通过后注册结账运费。'), 6))}</section><p class="app-footnote">${t('结账实时运费依赖店铺 CCS 资格。规则保存与 CarrierService 注册分别执行。')}</p>`;
+    + `<section class="card">${pagedTable(ctx,'shipping-rules',[t('规则名称'), t('目的地'), t('类型 / 重量'), t('费用'), t('状态'), t('操作')], rules, (rule) => `<tr><td>${escape(rule.name)}</td><td>${escape(list(rule.countries).join(', '))}<small style="display:block">${escape(list(rule.postcodes).join(', ') || t('按国家覆盖'))}</small></td><td>${escape(t({weight:'重量区间固定价',flat:'固定运费',threshold:'满额免运费',remote:'偏远附加费',blocked:'禁运地区'}[rule.kind]||rule.kind))}${rule.max !== undefined ? ` · (${rule.min || 0}, ${rule.max}] kg` : ''}</td><td>${ctx.money(rule.price ?? Number(rule.priceMinor || 0) / 100)}</td><td>${rule.enabled !== false ? t('已启用配置') : t('已暂停')}</td><td><div class="row-actions">${button(`edit-rule:${rule.id}`, t('编辑'))}${button(`toggle-rule:${rule.id}`, rule.enabled !== false ? t('暂停') : t('启用'))}</div></td></tr>`,t('尚无配送规则。请新建规则，并在试算通过后注册结账运费。'),t('运费管理'))}</section><p class="app-footnote">${t('结账实时运费依赖店铺 CCS 资格。规则保存与 CarrierService 注册分别执行。')}</p>`;
 }
 
 function bundles(ctx) {
@@ -47,7 +49,7 @@ function bundles(ctx) {
   const name = (variant) => catalog.find((product) => String(product.variantId || product.id) === variant)?.name || catalog.find((product) => String(product.variantId || product.id) === variant)?.title || variant;
   return heading(t('搭配销售'), t('使用当前店铺已同步的实际 SKU 建立组合。'), button('new-bundle', t('创建 SKU 组合'), !catalog.length, 'button-primary')) + notice(ctx)
     + (!catalog.length ? t('<div class="info-note mb-16">暂无真实商品。请在设置中连接 Shopify 并同步商品后创建组合。</div>') : '')
-    + `<section class="card">${table([t('组合'), t('成员 SKU'), t('优惠配置'), t('状态'), t('操作')], definitions.length ? definitions.map((bundle) => `<tr><td>${escape(bundle.name)}</td><td>${list(bundle.members).map((member) => `${escape(name(member.variantId))} × ${member.quantity || 1}`).join('<br>')}</td><td>${bundle.discountType === 'fixed' ? money(ctx, bundle.discountAmountMinor) : `${bundle.discount || 0}%`}${bundle.discountType === 'buy_x_get_y' ? t('（配件折扣）') : ''}</td><td>${bundle.enabled !== false ? t('已保存配置') : t('已暂停')}<small style="display:block">${escape((()=>{const status=ctx.read(`discount-${bundle.id}`,null);return status?.status==='published'?t('已发布 · {type}',{type:status.kind==='function'?t('Plus 整组优惠'):t('原生买 X 享 Y')}):status?.status==='inactive'?t('结账优惠已停用'):t('结账优惠尚未发布');})())}</small></td><td>${button(`toggle-bundle:${bundle.id}`, bundle.enabled !== false ? t('暂停配置') : t('启用配置'))}${button(`publish-bundle:${bundle.id}`, bundle.enabled !== false ? t('发布结账优惠') : t('同步停用优惠'))}</td></tr>`).join('') : empty(t('尚未创建商品组合。'), 5))}</section><div class="info-note mt-16">${t('保存后点击“发布结账优惠”。整组折扣适用于 Shopify Plus；普通套餐可选择买 X 享 Y。发布后请用完整组合、缺件和额外商品购物车验证。')}</div>`;
+    + `<section class="card">${pagedTable(ctx,'bundle-definitions',[t('组合'), t('成员 SKU'), t('优惠配置'), t('状态'), t('操作')], definitions, (bundle) => `<tr><td>${escape(bundle.name)}</td><td>${list(bundle.members).map((member) => `${escape(name(member.variantId))} × ${member.quantity || 1}`).join('<br>')}</td><td>${bundle.discountType === 'fixed' ? money(ctx, bundle.discountAmountMinor) : `${bundle.discount || 0}%`}${bundle.discountType === 'buy_x_get_y' ? t('（配件折扣）') : ''}</td><td>${bundle.enabled !== false ? t('已保存配置') : t('已暂停')}<small style="display:block">${escape((()=>{const status=ctx.read(`discount-${bundle.id}`,null);return status?.status==='published'?t('已发布 · {type}',{type:status.kind==='function'?t('Plus 整组优惠'):t('原生买 X 享 Y')}):status?.status==='inactive'?t('结账优惠已停用'):t('结账优惠尚未发布');})())}</small></td><td>${button(`toggle-bundle:${bundle.id}`, bundle.enabled !== false ? t('暂停配置') : t('启用配置'))}${button(`publish-bundle:${bundle.id}`, bundle.enabled !== false ? t('发布结账优惠') : t('同步停用优惠'))}</td></tr>`,t('尚未创建商品组合。'),t('搭配销售'))}</section><div class="info-note mt-16">${t('保存后点击“发布结账优惠”。整组折扣适用于 Shopify Plus；普通套餐可选择买 X 享 Y。发布后请用完整组合、缺件和额外商品购物车验证。')}</div>`;
 }
 
 function documents(ctx) { return renderInvoiceWorkspace(ctx); }
@@ -58,8 +60,8 @@ function restock(ctx) {
   const configuration=restockSettings(ctx),ready=channelState(ctx,'restock',configuration.delivery.channel).ready;
   const status=subscription=>subscription.blockedReason==='flow_review_required'?t('需要核对 Flow 发送记录'):subscription.blockedReason==='marketing_consent_required'||subscription.status==='marketing_consent_required'?t('需要营销订阅'):subscription.status==='flow_submitted'?t('已交给 Flow'):subscription.status==='sent'?t('邮件服务已接受'):subscription.active===false?t('已停用'):t('有效订阅');
   return heading(t('补货提醒'), t('管理实际变体订阅；库存由 Shopify 同步，发送结果由任务状态确认。'), button('settings-section:restock', t('模板与渠道设置')) + button('new-subscription', t('登记到货提醒'), !products(ctx).length, 'button-primary') + button('refresh', t('刷新状态')) + button('toggle-restock', configuration.automatic ? t('暂停自动通知') : t('开启自动通知'),!configuration.automatic&&!ready)) + notice(ctx)
-    + `<section class="card mb-16"><div class="card-head"><h2>${t('补货订阅')}</h2></div>${table([t('邮箱'), t('商品变体'), t('市场'), t('营销订阅'), t('状态')], subscriptions.length ? subscriptions.map((subscription) => `<tr><td>${escape(subscription.email)}</td><td>${escape(subscription.variant_id || subscription.variantId)}</td><td>${escape(subscription.market || '—')}</td><td>${t(subscription.marketingConsent?'已取得':'未取得')}</td><td>${status(subscription)}</td></tr>`).join('') : empty(t('暂无到货提醒订阅。'), 5))}</section>`
-    + `<section class="card"><div class="card-head"><h2>${t('后台任务与通知状态')}</h2></div>${table([t('任务'), t('状态'), t('最近处理'), t('操作')], jobs.length ? jobs.map((job) => `<tr><td>${escape(t(job.type || job.kind || job.id))}</td><td>${escape(t(job.status || t('等待处理')))}</td><td>${escape(when(job.updated_at || job.updatedAt || job.created_at))}</td><td>${job.status === 'failed' ? button(`retry:${job.id}`, t('重试任务')) : '—'}</td></tr>`).join('') : empty(t('暂无通知任务；登记订阅不会立即伪称已经发信。'), 4))}</section>`;
+    + `<section class="card mb-16"><div class="card-head"><h2>${t('补货订阅')}</h2></div>${pagedTable(ctx,'restock-subscriptions',[t('邮箱'), t('商品变体'), t('市场'), t('营销订阅'), t('状态')], subscriptions, (subscription) => `<tr><td>${escape(subscription.email)}</td><td>${escape(subscription.variant_id || subscription.variantId)}</td><td>${escape(subscription.market || '—')}</td><td>${t(subscription.marketingConsent?'已取得':'未取得')}</td><td>${status(subscription)}</td></tr>`,t('暂无到货提醒订阅。'),t('补货订阅'))}</section>`
+    + `<section class="card"><div class="card-head"><h2>${t('后台任务与通知状态')}</h2></div>${pagedTable(ctx,'background-jobs',[t('任务'), t('状态'), t('最近处理'), t('操作')], jobs, (job) => `<tr><td>${escape(t(job.type || job.kind || job.id))}</td><td>${escape(t(job.status || t('等待处理')))}</td><td>${escape(when(job.updated_at || job.updatedAt || job.created_at))}</td><td>${job.status === 'failed' ? button(`retry:${job.id}`, t('重试任务')) : '—'}</td></tr>`,t('暂无通知任务；登记订阅不会立即伪称已经发信。'),t('后台任务与通知状态'))}</section>`;
 }
 
 function settings(ctx) {
@@ -119,6 +121,7 @@ function newBundle(ctx) {
 }
 
 export function bindProductionPage(ctx, page) {
+  if(page!=='documents')bindPagination(document.querySelector('#page-content'),ctx.store,()=>ctx.rerender?ctx.rerender():ctx.navigate(page));
   document.querySelectorAll('[data-production]').forEach((element) => element.addEventListener('click', async () => {
     const [action, ...parts] = element.dataset.production.split(':'); const identity = parts.join(':');
     try {

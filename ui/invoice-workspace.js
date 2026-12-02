@@ -1,5 +1,6 @@
 import { t, locale, registerTranslations, translateError } from './i18n.js';
 import { documentSettings, channelState, openSettingsSection } from './communication-settings.js';
+import { paginateRows, paginationMarkup, bindPagination } from './pagination.js';
 
 registerTranslations({
   '优先从 Shopify 订单开票，也可按需手动创建发票。': 'Create invoices from Shopify orders, or enter a manual invoice when needed.',
@@ -207,12 +208,13 @@ function ordersView(ctx){
 }
 function documentsView(ctx){
   const delivery=ownSettings(ctx).delivery,ready=channelState(ctx,'documents',delivery.channel).ready;
-  const rows=documents(ctx).length?documents(ctx).map(document=>{
+  const window=paginateRows(ctx.store,'issued-documents',documents(ctx));
+  const rows=window.items.length?window.items.map(document=>{
     const snapshot=document.snapshot||document;
     const source=snapshot.source==='manual'||!/^(?:gid:\/\/shopify\/Order\/)?[1-9]\d*$/.test(String(snapshot.orderId||''))?'手动':'Shopify 订单来源';
     return `<tr><td><strong>${esc(snapshot.number||document.id)}</strong></td><td>${esc(t({invoice:'发票',quote:'报价',credit:'贷项通知单'}[snapshot.type]||snapshot.type))}</td><td>${t(source)}</td><td>${esc(snapshot.customer?.name||snapshot.customer?.email||'—')}</td><td>${esc(money(snapshot.totalMinor??snapshot.totals?.totalMinor,snapshot.currency||ctx.runtime.currentStore?.currency||'EUR'))}</td><td>${esc(date(snapshot.issuedAt))}</td><td><div class="row-actions invoice-row-actions">${button(`download:${document.id}`,'下载 PDF')}${snapshot.type==='invoice'?button(`regenerate:${document.id}`,'重新生成',!sellerReady(ctx)||source==='Shopify 订单来源'&&records(ctx).connection?.connected!==true):''}<button type="button" class="button" data-production="send-document:${esc(document.id)}" ${ready?'':'disabled'}>${t(delivery.channel==='shopify_flow'?'发送至 Flow':'发送邮件')}</button></div></td></tr>`;
   }).join(''):`<tr><td colspan="7"><div class="empty-state">${t('尚无已生成单据。先从 Shopify 订单开票，或手动创建发票。')}</div></td></tr>`;
-  return `<section class="card"><div class="table-wrap"><table class="data-table"><thead><tr>${['编号','类型','来源','客户','金额','开具时间','操作'].map(label=>`<th>${t(label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div></section>`;
+  return `<section class="card"><div class="table-wrap"><table class="data-table"><thead><tr>${['编号','类型','来源','客户','金额','开具时间','操作'].map(label=>`<th>${t(label)}</th>`).join('')}</tr></thead><tbody>${rows}</tbody></table></div>${paginationMarkup('issued-documents',window,t('已生成的单据'))}</section>`;
 }
 
 export function renderInvoiceWorkspace(ctx){
@@ -351,6 +353,7 @@ function bindList(ctx){document.querySelectorAll('#invoice-workspace [data-invoi
 
 export function bindInvoiceWorkspace(ctx){
   bindList(ctx);
+  bindPagination(document.querySelector('#invoice-workspace'),ctx.store,()=>ctx.rerender?ctx.rerender():ctx.navigate('documents'));
   document.querySelectorAll('.invoice-view-tabs [role="tab"]').forEach(tab=>tab.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();view=event.key==='Home'?'orders':event.key==='End'?'documents':view==='orders'?'documents':'orders';ctx.navigate('documents');document.querySelector(`#invoice-tab-${view}`)?.focus();});
   document.querySelector('[name="orderSearch"]')?.addEventListener('input',event=>{search=event.currentTarget.value;page=1;document.querySelector('#invoice-order-list').innerHTML=orderList(ctx);bindList(ctx);});
   document.querySelector('#invoice-order-filter')?.addEventListener('change',event=>{filter=event.currentTarget.value;page=1;document.querySelector('#invoice-order-list').innerHTML=orderList(ctx);bindList(ctx);});
