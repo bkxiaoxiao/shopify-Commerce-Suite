@@ -78,6 +78,11 @@ function customer(payload) {
   };
 }
 
+function webhookShippingAddress(address) {
+  if (!address) return null;
+  return { name: clean(address.company || address.name || [address.first_name, address.last_name].filter(Boolean).join(' '), 250), email: '', address: [address.address1, address.address2, [address.zip, address.city].filter(Boolean).join(' '), address.province, address.country].filter(Boolean).map(value => clean(value, 300)), countryCode: clean(address.country_code, 2).toUpperCase(), vatNumber: '' };
+}
+
 function unchanged(payload, code, shopCurrency, originalTotal, originalTax, originalSubtotal, originalDiscount) {
   for (const [name, setName, expected] of [
     ['current_total_price', 'current_total_price_set', originalTotal],
@@ -140,7 +145,7 @@ export function orderFromWebhook(payload) {
   return {
     id: orderId, name: clean(payload.name ?? `#${orderId}`, 200), currency: code, shopCurrency,
     issuedAt: date(payload.processed_at ?? payload.created_at, 'Order timestamp'), taxesIncluded: payload.taxes_included,
-    customer: customer(payload), lineItems, shippingMinor, shippingTaxMinor, totalMinor,
+    customer: customer(payload), shippingAddress: webhookShippingAddress(payload.shipping_address), createdAt:payload.created_at?date(payload.created_at,'Order creation timestamp'):null, financialStatus:'PAID', lineItems, shippingMinor, shippingTaxMinor, totalMinor,
     customerLocale: clean(payload.customer_locale ?? '', 30) || null,
   };
 }
@@ -254,7 +259,7 @@ export function orderFromGraphql(payload) {
   if (subtotal + shippingMinor + (payload.taxesIncluded ? 0 : tax) !== totalMinor) invalid('Shopify complete line, tax, shipping and charged totals do not reconcile');
   const party = graphCustomer(payload); if (!party.name) invalid('Shopify customer or billing name is required');
   if (!party.address.length || !/^[A-Z]{2}$/.test(party.countryCode)) invalid('The Shopify order has no complete customer billing address or country');
-  return { id: summary.id, name: summary.name, source: 'shopify', createdAt: summary.createdAt, sourceUpdatedAt: summary.sourceUpdatedAt, currency: code, shopCurrency: shopCode, issuedAt: graphDate(payload.processedAt ?? payload.createdAt, 'Shopify order processed timestamp'), taxesIncluded: payload.taxesIncluded, customer: party, customerLocale: summary.customerLocale, lineItems, shippingMinor, shippingTaxMinor, totalMinor, financialStatus: 'PAID' };
+  return { id: summary.id, name: summary.name, source: 'shopify', createdAt: summary.createdAt, sourceUpdatedAt: summary.sourceUpdatedAt, currency: code, shopCurrency: shopCode, issuedAt: graphDate(payload.processedAt ?? payload.createdAt, 'Shopify order processed timestamp'), taxesIncluded: payload.taxesIncluded, customer: party, shippingAddress:payload.shippingAddress?graphCustomer({billingAddress:payload.shippingAddress}):null, customerLocale: summary.customerLocale, lineItems, shippingMinor, shippingTaxMinor, totalMinor, financialStatus: 'PAID' };
 }
 
 function sameOrder(refundOrderId, snapshotOrderId) {

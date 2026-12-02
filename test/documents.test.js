@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { inflateSync, deflateSync } from 'node:zlib';
 import { createInvoiceSnapshot, validateQuote, renderDocumentHtml, renderDocumentPdf, renderDocumentEmail, validateManualInvoice, createManualInvoiceSnapshot, validateInvoiceSeller } from '../server/domain/documents.js';
 
 const seller = { name: 'Company UK Ltd', address: ['1 Example Street', 'London'], countryCode: 'GB', vatNumber: 'GB123456789' };
@@ -317,4 +318,124 @@ test('manual invoice text remains literal escaped content and minor-unit currenc
   assert.match(html, /&lt;script&gt;/);
   const kwd = validateManualInvoice({ ...manualInvoice(), currency: 'KWD', lineItems: [{ title: 'Service', quantity: 1, unitPriceMinor: 999, taxMinor: 0 }] });
   assert.equal(kwd.totalMinor, 999);
+});
+
+const referenceSettings = () => ({ ...invoiceSeller(), language: 'en', languageMode: 'fixed', template: { style: 'reference', showSku: true }, invoiceDetails: { brandName: 'Sample Fitness', taxNumber: 'TAX-SAMPLE', registrationNumber: 'REG-SAMPLE', phone: '+49 000 000', website: 'https://example.com', paymentTerms: 'Pay within 14 days.', paymentInstructions: 'Reference {{document_number}} / {{customer_name}}', bankName: 'Sample Bank', accountName: 'Sample Fitness GmbH', iban: 'DE00 SAMPLE ONLY', bic: 'SAMPLEBIC' } });
+
+function latinPdfText(pdf) {
+  let output = '';
+  const source = pdf.toString('latin1');
+  // PDFKit uses LF delimiters; a CR immediately before that LF can be the
+  // final compressed byte and must not be stripped from the zlib stream.
+  for (const match of source.matchAll(/stream\r?\n([\s\S]*?)\nendstream/g)) {
+    let stream;
+    try { stream = inflateSync(Buffer.from(match[1], 'latin1')).toString('latin1'); } catch { continue; }
+    for (const part of stream.matchAll(/<([0-9a-f]+)>/gi)) output += Buffer.from(part[1], 'hex').toString('latin1');
+    output += '\n';
+  }
+  return output;
+}
+
+test('reference snapshots freeze real company, payment and shipping metadata independently of settings', () => {
+  const selected = referenceSettings(); const source = order();
+  source.createdAt = '2026-11-01T08:00:00Z'; source.financialStatus = 'PAID';
+  source.shippingAddress = { name: 'Delivery recipient', address: ['Delivery Road 3', 'Berlin'], countryCode: 'DE' };
+  const snapshot = createInvoiceSnapshot({ order: source, settings: selected, number: 'RF-2026-0006' });
+  assert.equal(snapshot.paymentStatus, 'PAID');
+  assert.equal(snapshot.orderDate, '2026-11-01');
+  assert.equal(snapshot.shippingAddress.name, 'Delivery recipient');
+  assert.equal(snapshot.invoiceDetails.paymentInstructions, 'Reference RF-2026-0006 / Emma Example');
+  selected.invoiceDetails.bankName = 'Edited bank'; selected.template.style = 'compact'; source.shippingAddress.address[0] = 'Edited address';
+  assert.equal(snapshot.invoiceDetails.bankName, 'Sample Bank');
+  assert.equal(snapshot.shippingAddress.address[0], 'Delivery Road 3');
+  assert.equal(snapshot.template.style, 'reference');
+  assert.throws(() => { snapshot.invoiceDetails.iban = 'EDITED'; }, TypeError);
+  const manual = createManualInvoiceSnapshot({ input: manualInvoice(), settings: referenceSettings(), number: 'RF-2026-0007', issuedAt: '2026-12-02' });
+  assert.equal(manual.paymentStatus, null);
+  assert.equal(manual.orderDate, null);
+  assert.equal(manual.shippingAddress, null, 'missing shipping address is never replaced by billing');
+  assert.match(renderDocumentHtml(manual), /Not recorded/);
+  assert.doesNotMatch(renderDocumentHtml(manual), />Paid</);
+});
+
+test('reference HTML shows exact net, VAT and gross columns without deducting allocated discounts twice', () => {
+  const snapshot = createInvoiceSnapshot({ order: order(), settings: referenceSettings(), number: 'RF-2026-0006' });
+  const html = renderDocumentHtml(snapshot);
+  assert.match(html, /data-template-style="reference"/);
+  for (const label of ['Billing address', 'Shipping address', 'Seller', 'Order information', 'Net \/ unit', 'VAT amount', 'Total incl\. VAT', 'VAT breakdown', 'Bank details']) assert.match(html, new RegExp(label));
+  assert.match(html, /£90\.00/); // Discounted net price per unit, not original £100.
+  assert.match(html, /£36\.00/); // VAT amount is labelled as VAT.
+  assert.match(html, /£216\.00/); // Discounted gross line amount.
+  assert.match(html, /£232\.00/); // Reconciled document total, unchanged.
+  assert.match(html, /Discount already included \(net\)/);
+  assert.match(html, /Shipping \(Rate not supplied\)/, 'shipping VAT is not assigned a guessed rate');
+  assert.equal(snapshot.totalMinor, 23200);
+  assert.match(html, /DE00 SAMPLE ONLY/);
+  const french = createInvoiceSnapshot({ order: order(), settings: { ...referenceSettings(), language: 'fr' }, number: 'RF-FR' });
+  assert.match(renderDocumentHtml(french), /Adresse de livraison/);
+  const german = createInvoiceSnapshot({ order: order(), settings: { ...referenceSettings(), language: 'de' }, number: 'RF-DE' });
+  assert.match(renderDocumentHtml(german), /Mehrwertsteuerübersicht/);
+  assert.match(renderDocumentHtml(german), /USt-IdNr\./);
+  assert.match(renderDocumentHtml(german), /USt\. %/);
+  assert.doesNotMatch(renderDocumentHtml(german), /MwSt\.: DE123456789/);
+});
+
+test('reference fields and logos stay escaped, local and Unicode-aware', async () => {
+  const selected = referenceSettings();
+  const source = order(); source.customer.name = '<script>literal customer</script>';
+  const snapshot = createInvoiceSnapshot({ order: source, settings: selected, number: 'RF-SAFE' });
+  const html = renderDocumentHtml(snapshot);
+  assert.doesNotMatch(html, /<script>/);
+  assert.match(html, /&lt;script&gt;literal customer&lt;\/script&gt;/);
+  assert.match(html, /Reference RF-SAFE \/ &lt;script&gt;/);
+  for (const logoDataUrl of ['https://example.com/logo.png', 'data:image/svg+xml;base64,PHN2Zz4=', 'data:image/png;base64,ZXZpbA==']) assert.throws(() => createInvoiceSnapshot({ order: order(), settings: { ...selected, invoiceDetails: { logoDataUrl } }, number: 'RF-LOGO' }), /logo/i);
+  const unicode = createInvoiceSnapshot({ order: order(), settings: { ...selected, invoiceDetails: { brandName: '示例公司' } }, number: 'RF-UNICODE' });
+  await assert.rejects(renderDocumentPdf(unicode), error => error.code === 'PDF_FONT_REQUIRED');
+});
+
+test('reference PDFs paginate actual tables, repeat their headers and retain long text and final financial totals', async () => {
+  const source = order(); source.currency = 'EUR'; source.shippingMinor = 0; source.shippingTaxMinor = 0;
+  source.lineItems = Array.from({ length: 80 }, (_, i) => ({ title: `Training equipment ${i + 1} ${'Detailed description '.repeat(i === 0 ? 50 : 3)}END-${i + 1}`, sku: `SKU-${i + 1}`, quantity: 3, unitPriceMinor: 1000, discountMinor: 1, taxMinor: 570, taxRate: .19 }));
+  source.totalMinor = 80 * 3569;
+  const selected = referenceSettings(); selected.template.footer = 'FINAL FOOTER TOKEN - TEST ONLY';
+  const snapshot = createInvoiceSnapshot({ order: source, settings: selected, number: 'PREVIEW-TABLE' });
+  const pdf = await renderDocumentPdf(snapshot);
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.ok((pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length > 3);
+  const content = latinPdfText(pdf);
+  assert.ok((content.match(/Description/g) ?? []).length > 2, 'continued pages repeat the real table header');
+  assert.match(content, /END-1/); assert.match(content, /END-80/);
+  assert.ok(content.includes('FINAL FOOTER TOKEN'), content.slice(-1500));
+  assert.match(content, /Net unit amounts are rounded/);
+  assert.match(content, /2,855\.20/);
+  assert.equal(snapshot.totalMinor, 285520);
+});
+
+test('new reference metadata does not change classic or compact HTML or PDF output', async () => {
+  for (const style of ['classic', 'compact']) {
+    const base = { ...settings, template: { style } };
+    const old = createInvoiceSnapshot({ order: order(), settings: base, number: `INV-${style}` });
+    const enriched = createInvoiceSnapshot({ order: { ...order(), paymentStatus: 'PAID', createdAt: '2026-11-01', shippingAddress: { name: 'Other recipient', address: ['Delivery Road'] } }, settings: { ...base, invoiceDetails: referenceSettings().invoiceDetails }, number: `INV-${style}` });
+    assert.equal(renderDocumentHtml(old), renderDocumentHtml(enriched));
+    assert.deepEqual(await renderDocumentPdf(old), await renderDocumentPdf(enriched));
+  }
+});
+
+test('reference PDF completes with the real Unicode font and a large validated PNG while a normal invoice stays on one page', async () => {
+  const crc = buffer => { let value = 0xffffffff; for (const byte of buffer) { value ^= byte; for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ ((value & 1) ? 0xedb88320 : 0); } return (value ^ 0xffffffff) >>> 0; };
+  const chunk = (type, data) => { const name = Buffer.from(type), length = Buffer.alloc(4), checksum = Buffer.alloc(4); length.writeUInt32BE(data.length); checksum.writeUInt32BE(crc(Buffer.concat([name, data]))); return Buffer.concat([length, name, data, checksum]); };
+  const header = Buffer.alloc(13); header.writeUInt32BE(1, 0); header.writeUInt32BE(1, 4); header[8] = 8; header[9] = 6;
+  const metadata = Array.from({ length: 14 }, (_, index) => chunk('tEXt', Buffer.concat([Buffer.from(`Fixture${index}\0`), Buffer.alloc(15000, 65)])));
+  const logoDataUrl = 'data:image/png;base64,' + Buffer.concat([Buffer.from('89504e470d0a1a0a', 'hex'), chunk('IHDR', header), ...metadata, chunk('IDAT', deflateSync(Buffer.from([0, 23, 103, 78, 255]))), chunk('IEND', Buffer.alloc(0))]).toString('base64');
+  const input = manualInvoice();
+  input.customer.name = 'Sample / 示例客户';
+  input.lineItems.push({ title: 'Sample accessories / 示例配件', sku: 'SAMPLE-02', quantity: 2, unitPriceMinor: 2500, taxMinor: 950, taxRate: .19 });
+  const selected = referenceSettings(); selected.language = 'de'; selected.template.footer = 'TEST ONLY - fictional data'; selected.invoiceDetails.logoDataUrl = logoDataUrl;
+  const snapshot = createManualInvoiceSnapshot({ input, settings: selected, number: 'RF-2026-0006', issuedAt: '2026-12-02' });
+  const pdf = await renderDocumentPdf(snapshot, { font: new URL('../server/assets/fonts/NotoSansSC.ttf', import.meta.url).pathname });
+  assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.equal((pdf.toString('latin1').match(/\/Type \/Page\b/g) ?? []).length, 1);
+  assert.match(pdf.toString('latin1'), /Helvetica/);
+  assert.match(latinPdfText(pdf), /RF-2026-0006/);
+  assert.equal(snapshot.invoiceDetails.logoDataUrl, logoDataUrl);
 });

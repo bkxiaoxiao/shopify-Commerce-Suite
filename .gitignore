@@ -10,6 +10,7 @@ coverage/
 work/
 ui/screenshots/
 outputs/
+output/
 ui/standalone.html
 .shopify/
 .codex/

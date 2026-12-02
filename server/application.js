@@ -19,7 +19,16 @@ const uiRoot=resolve(fileURLToPath(new URL('../ui/',import.meta.url)));
 const topics=new Set(['orders/paid','refunds/create','products/update','products/create','products/delete','inventory_levels/update','inventory_levels/connect','inventory_levels/disconnect','app/uninstalled','customers/data_request','customers/redact','shop/redact']);
 const json=(res,status,value)=>{res.writeHead(status,{'Content-Type':'application/json; charset=utf-8','Cache-Control':'no-store'});res.end(JSON.stringify(value));};
 const send=(res,status,type,body,headers={})=>{res.writeHead(status,{'Content-Type':type,'Cache-Control':'no-store',...headers});res.end(body);};
-async function body(req,max=1024*1024){let size=0;const chunks=[];for await(const chunk of req){size+=chunk.length;if(size>max)fail(413,'请求内容过大');chunks.push(chunk);}return Buffer.concat(chunks);}
+async function body(req,max=1024*1024){
+  let size=0,tooLarge=false;const chunks=[];
+  // Drain an oversized request without retaining it. Exiting a Readable async
+  // iterator early destroys the socket before the client can receive its 413.
+  await new Promise((resolve,reject)=>{
+    req.on('data',chunk=>{size+=chunk.length;if(size>max){tooLarge=true;chunks.length=0;}else if(!tooLarge)chunks.push(chunk);});
+    req.once('end',resolve);req.once('error',reject);req.once('aborted',()=>reject(Object.assign(new Error('Request body was interrupted'),{status:400})));
+  });
+  if(tooLarge)fail(413,'请求内容过大');return Buffer.concat(chunks);
+}
 async function jsonBody(req,max){const raw=await body(req,max);if(!/^application\/json(?:;|$)/i.test(req.headers['content-type']||''))fail(415,'请使用 application/json');try{return JSON.parse(raw);}catch{fail(400,'JSON 格式错误');}}
 function safeId(value){if(!/^[A-Za-z0-9_:.-]{1,200}$/.test(value||''))fail(400,'无效标识');return value;}
 function assertEmail(value){if(typeof value!=='string'||value.length>254||!/^\S+@[^\s<>@]+\.[^\s<>@]+$/.test(value)||/[\r\n<>]/.test(value))fail(400,'邮箱格式错误');return value;}
@@ -47,7 +56,8 @@ export function createApplication({config,store,shopify,runJobs}={}){
     const [state,productRows,documents,subscriptions,jobs,connection,orderRows]=await Promise.all([store.state(id),store.list('products',id),store.list('documents',id),store.list('subscriptions',id),store.list('jobs',id),store.installation(id),store.list('orders',id)]);
     const products=productRows.map(r=>r.data);
     const docValues=documents.map(r=>r.snapshot);
-    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents,orders:invoiceOrders(orderRows,documents,state[`commerce-documents-${id}`]?.value?.settings||{}),invoiceSetup:{sellerReady:invoiceSellerReady(state[`commerce-documents-${id}`]?.value?.settings||{})},subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
+    const documentList=documents.map(row=>row.snapshot?.invoiceDetails?.logoDataUrl?{...row,snapshot:{...row.snapshot,invoiceDetails:{...row.snapshot.invoiceDetails,logoDataUrl:undefined}}}:row);
+    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents:documentList,orders:invoiceOrders(orderRows,documents,state[`commerce-documents-${id}`]?.value?.settings||{}),invoiceSetup:{sellerReady:invoiceSellerReady(state[`commerce-documents-${id}`]?.value?.settings||{})},subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
   }
   async function flowState(id){return Object.fromEntries(await Promise.all(Object.values(FLOW_TRIGGERS).map(async handle=>[handle,await store.get(id,`flow-lifecycle:${handle}`,null)])));}
   async function saveSubscription(id,input){
@@ -201,8 +211,16 @@ export function createApplication({config,store,shopify,runJobs}={}){
         const route=path.match(/^\/api\/stores\/([a-z0-9-]+)\/(.*)$/);
         if(!route)fail(404,'接口不存在');
         const [,id,action]=route,s=authorizeStore(user,id,config);
+        if(req.method==='GET'&&action==='documents/numbering')return json(res,200,await store.documentNumberingStatus(id));
+        if(req.method==='PUT'&&action==='documents/numbering'){
+          const input=await jsonBody(req,16384);
+          if(!input||typeof input!=='object'||Array.isArray(input)||!Object.hasOwn(input,'settings')||!Object.hasOwn(input,'revision')||Object.keys(input).some(key=>!['settings','revision'].includes(key)))fail(400,'Provide numbering settings and their revision');
+          const result=await store.saveDocumentNumbering(id,input.settings,input.revision);
+          await store.audit(id,'documents.numbering_updated',{revision:result.revision});
+          return json(res,200,result);
+        }
         if(req.method==='POST'&&action==='templates/preview'){
-          const input=await jsonBody(req,32768);
+          const input=await jsonBody(req,524288);
           if(!['invoice','restock','document-email'].includes(input.kind)||!['html','pdf',undefined].includes(input.format))fail(400,'Invalid template preview type or format');
           if(input.format==='pdf'&&input.kind!=='invoice')fail(400,'PDF preview is available for invoice templates');
           const settings=input.kind==='restock'?validateRestockSettings(input.settings||{}):validateDocumentSettings(input.settings||{});
@@ -301,13 +319,13 @@ export function createApplication({config,store,shopify,runJobs}={}){
       let decoded;try{decoded=decodeURIComponent(path);}catch{fail(400,'Invalid path');}
       const appPage=decoded==='/'||/^\/(?:overview|shipping|bundles|documents|restock|analytics|settings|storefront)$/.test(decoded);
       const file=resolve(uiRoot,appPage?'index.html':`.${decoded}`);
-      if(!file.startsWith(uiRoot+sep)||!['.html','.js','.css','.svg'].includes(extname(file))||file.endsWith('package.json')||(config.production&&(file.includes('standalone')||file.includes('screenshots'))))fail(404,'文件不存在');
+      if(!file.startsWith(uiRoot+sep)||!['.html','.js','.css','.svg','.png','.jpg','.jpeg'].includes(extname(file))||file.endsWith('package.json')||(config.production&&(file.includes('standalone')||file.includes('screenshots'))))fail(404,'文件不存在');
       let content;try{content=await readFile(file);}catch{fail(404,'文件不存在');}
       if(extname(file)==='.html'&&file.endsWith('index.html')){
         const shop=url.searchParams.get('shop'),s=config.stores.find(s=>s.domain===shop),apiKey=s&&config.credentialsFor(s.domain).apiKey;
         if(apiKey)content=Buffer.from(content.toString().replace('</head>',`<meta name="shopify-api-key" content="${String(apiKey).replace(/[^A-Za-z0-9_-]/g,'')}"><script src="https://cdn.shopify.com/shopifycloud/app-bridge.js"></script></head>`));
       }
-      send(res,200,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml'}[extname(file)],req.method==='HEAD'?'':content);
+      send(res,200,{'.html':'text/html; charset=utf-8','.js':'text/javascript; charset=utf-8','.css':'text/css; charset=utf-8','.svg':'image/svg+xml','.png':'image/png','.jpg':'image/jpeg','.jpeg':'image/jpeg'}[extname(file)],req.method==='HEAD'?'':content);
     }catch(error){
       if(res.headersSent){res.destroy();return;}
       const status=Number.isInteger(error.status)?error.status:500;

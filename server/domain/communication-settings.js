@@ -55,8 +55,63 @@ export function interpolateTemplate(value, values = {}) {
 export function validateDocumentTemplate(input = {}) {
   object(input, 'Document template'); keys(input, ['style', 'accentColor', 'showSku', 'note', 'footer'], 'Document template');
   const style = input.style ?? 'classic';
-  if (!['classic', 'compact'].includes(style)) invalid('Document template style must be classic or compact');
+  if (!['classic', 'compact', 'reference'].includes(style)) invalid('Document template style must be classic, compact or reference');
   return { style, accentColor: color(input.accentColor), showSku: boolean(input.showSku, true, 'showSku'), note: text(input.note, 'Document note', 4000, { tokens: DOCUMENT_TOKENS }), footer: text(input.footer, 'Document footer', 2000, { tokens: DOCUMENT_TOKENS }) };
+}
+
+function invoiceLogo(value) {
+  if (value === undefined || value === '') return '';
+  if (typeof value !== 'string' || value.length > 350000) invalid('Invoice logo must be a PNG or JPEG image up to 256 KB');
+  const match = /^data:image\/(png|jpeg);base64,([A-Za-z0-9+/]+={0,2})$/.exec(value);
+  if (!match) invalid('Invoice logo must be a PNG or JPEG data URL');
+  const buffer = Buffer.from(match[2], 'base64');
+  if (buffer.length > 256 * 1024 || buffer.toString('base64') !== match[2]) invalid('Invoice logo must be a PNG or JPEG image up to 256 KB');
+  let width, height;
+  if (match[1] === 'png') {
+    if (buffer.length < 45 || buffer.subarray(0, 8).toString('hex') !== '89504e470d0a1a0a' || buffer.subarray(12, 16).toString() !== 'IHDR' || buffer.subarray(-12).toString('hex') !== '0000000049454e44ae426082') invalid('Invoice logo has an invalid PNG header');
+    width = buffer.readUInt32BE(16); height = buffer.readUInt32BE(20);
+    let offset = 8;
+    while (offset + 12 <= buffer.length) {
+      const length = buffer.readUInt32BE(offset), type = buffer.subarray(offset + 4, offset + 8).toString();
+      if (offset + length + 12 > buffer.length || (type === 'IHDR' && length !== 13)) invalid('Invoice logo has an invalid PNG header');
+      // The PDF decoder processes text metadata with bounded JavaScript call
+      // arguments. Large metadata is unnecessary for a printable brand logo.
+      if (['tEXt', 'iTXt', 'zTXt'].includes(type) && length > 32768) invalid('Invoice logo metadata is too large. Export a clean PNG.');
+      offset += length + 12;
+    }
+    if (offset !== buffer.length) invalid('Invoice logo has an invalid PNG header');
+  } else {
+    if (buffer.length < 4 || buffer[0] !== 255 || buffer[1] !== 216 || buffer[2] !== 255 || buffer[buffer.length - 2] !== 255 || buffer[buffer.length - 1] !== 217) invalid('Invoice logo has an invalid JPEG header');
+    let offset = 2;
+    while (offset + 4 <= buffer.length) {
+      if (buffer[offset] !== 255) break;
+      while (offset < buffer.length && buffer[offset] === 255) offset++;
+      const marker = buffer[offset++];
+      if (marker === 217 || marker === 218) break;
+      if (offset + 2 > buffer.length) break;
+      const length = buffer.readUInt16BE(offset);
+      if (length < 2 || offset + length > buffer.length) break;
+      if ([192, 193, 194].includes(marker) && length >= 8) { height = buffer.readUInt16BE(offset + 3); width = buffer.readUInt16BE(offset + 5); break; }
+      offset += length;
+    }
+  }
+  if (!width || !height || width > 4096 || height > 4096 || width * height > 4000000) invalid('Invoice logo dimensions are invalid or too large');
+  return value;
+}
+
+export function validateInvoiceDetails(input = {}) {
+  object(input, 'Invoice details');
+  const headers = ['brandName', 'taxNumber', 'registrationNumber', 'phone', 'website', 'bankName', 'accountName', 'iban', 'bic'];
+  keys(input, [...headers, 'logoDataUrl', 'paymentTerms', 'paymentInstructions'], 'Invoice details');
+  const limits = { taxNumber: 100, registrationNumber: 100, phone: 100, website: 500, iban: 64, bic: 32 };
+  const result = Object.fromEntries(headers.map(key => [key, text(input[key], `Invoice ${key}`, limits[key] ?? 250, { header: true })]));
+  result.logoDataUrl = invoiceLogo(input.logoDataUrl);
+  for (const key of ['paymentTerms', 'paymentInstructions']) result[key] = text(input[key], `Invoice ${key}`, key === 'paymentTerms' ? 500 : 2000, { tokens: DOCUMENT_TOKENS });
+  if (result.website) {
+    let url; try { url = new URL(result.website); } catch { invalid('Invoice website must be an HTTPS URL'); }
+    if (url.protocol !== 'https:' || url.username || url.password) invalid('Invoice website must be an HTTPS URL');
+  }
+  return result;
 }
 export function validateRestockTemplate(input = {}) {
   object(input, 'Restock template'); keys(input, ['subject', 'heading', 'body', 'buttonText', 'accentColor'], 'Restock template');
@@ -84,10 +139,11 @@ function seller(input) {
 }
 export function validateDocumentSettings(input = {}) {
   object(input, 'Document settings');
-  keys(input, ['seller', 'legalEntity', 'language', 'languageMode', 'fallbackLanguage', 'template', 'delivery', 'automaticInvoices', 'automaticEmail', 'automaticCreditNotes', 'creditNotes', 'note', 'footer', 'ukVatSupply', 'vatInGbpMinor', 'vatConversion'], 'Document settings');
+  keys(input, ['seller', 'legalEntity', 'language', 'languageMode', 'fallbackLanguage', 'template', 'invoiceDetails', 'delivery', 'automaticInvoices', 'automaticEmail', 'automaticCreditNotes', 'creditNotes', 'note', 'footer', 'ukVatSupply', 'vatInGbpMinor', 'vatConversion'], 'Document settings');
   const templateInput = input.template === undefined ? {} : object(input.template, 'Document template');
   const result = {
     seller: seller(input.seller ?? input.legalEntity ?? {}),
+    invoiceDetails: validateInvoiceDetails(input.invoiceDetails),
     languageMode: languageMode(input.languageMode, input.language),
     fallbackLanguage: language(input.fallbackLanguage, 'de', 'fallbackLanguage'),
     template: validateDocumentTemplate({ ...(input.note !== undefined && !Object.hasOwn(templateInput, 'note') ? { note: input.note } : {}), ...(input.footer !== undefined && !Object.hasOwn(templateInput, 'footer') ? { footer: input.footer } : {}), ...templateInput }),

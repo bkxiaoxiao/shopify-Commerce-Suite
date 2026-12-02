@@ -115,6 +115,69 @@ registerTranslations({
   '开票主体': 'Billing entity',
   '开票主体联系邮箱': 'Billing contact email',
   '以下邮件文案只用于直接事务邮件发送。Shopify Messaging 的邮件内容请在原生应用中编辑。': 'The email copy below applies only to direct transactional email. Edit Shopify Messaging email content in the native app.',
+  '参考 PDF（黑白 A4）': 'Reference PDF (black & white A4)',
+  '模板、品牌与开票信息': 'Template, branding & billing details',
+  '在同一页面管理 PDF 版式、公司信息和付款字段。编号在下方独立保存。': 'Manage the PDF layout, company information and payment fields here. Save numbering separately below.',
+  '查看编号设置': 'Go to numbering settings',
+  '品牌与版式': 'Branding & layout',
+  '参考版式使用黑白 A4、三列地址和订单明细；品牌颜色仅用于经典与紧凑版式。': 'The reference layout uses black & white A4, three address columns and order details. Brand color applies to Classic and Compact layouts.',
+  '品牌名称': 'Brand name',
+  '品牌 Logo（可选）': 'Brand logo (optional)',
+  '选择 Logo': 'Choose logo',
+  '使用参考 Logo': 'Use reference logo',
+  '移除 Logo': 'Remove logo',
+  '未设置 Logo': 'No logo set',
+  'PNG 或 JPEG，最大 256 KB。文件只在预览或保存时提交到本应用，不上传第三方。': 'PNG or JPEG, up to 256 KB. The file is sent only to this app when you preview or save, never to a third party.',
+  '请选择不超过 256 KB 的 PNG 或 JPEG 图片。': 'Choose a PNG or JPEG image no larger than 256 KB.',
+  '无法读取此图片，请选择有效的 PNG 或 JPEG。': 'This image could not be read. Choose a valid PNG or JPEG.',
+  '正在读取 Logo…': 'Reading logo…',
+  'Logo 已选取，预览或保存后应用。': 'Logo selected. Preview or save to apply it.',
+  'Logo 已移除，保存后生效。': 'Logo removed. Save to apply the change.',
+  '公司与税务信息': 'Company & tax information',
+  '此处与“店铺资料”使用同一份开票主体信息。请填写真实资料，留空的可选字段不会显示在 PDF 中。': 'These billing details are shared with Store details. Use actual company information; blank optional fields are omitted from the PDF.',
+  '税务编号': 'Tax number',
+  '公司注册号': 'Company registration number',
+  '联系电话': 'Phone number',
+  '公司网站': 'Company website',
+  '使用 https:// 开头的完整网址。': 'Use a complete URL starting with https://.',
+  '付款与银行信息': 'Payment & bank details',
+  '付款条款': 'Payment terms',
+  '付款说明': 'Payment instructions',
+  '银行名称': 'Bank name',
+  '账户名称': 'Account name',
+  'IBAN': 'IBAN',
+  'BIC / SWIFT': 'BIC / SWIFT',
+  '备注与页脚': 'Notes & footer',
+  '单据编号': 'Document numbering',
+  '独立保存编号设置；不会生成单据、占用编号或改变已签发单据。': 'Save numbering separately. This does not issue a document, consume a number or change issued documents.',
+  '正在加载编号设置…': 'Loading numbering settings…',
+  '暂时无法加载编号设置。': 'Numbering settings could not be loaded.',
+  '重新加载编号': 'Reload numbering',
+  '保存编号设置': 'Save numbering settings',
+  '编号设置已保存': 'Numbering settings saved',
+  '编号已刷新，请检查后再保存。': 'Numbering was refreshed. Review the settings before saving again.',
+  '编号前缀': 'Number prefix',
+  '分隔符': 'Separator',
+  '短横线（-）': 'Hyphen (-)',
+  '无分隔符': 'No separator',
+  '起始编号': 'Starting number',
+  '最少数字位数': 'Minimum number of digits',
+  '编号包含年份': 'Include year in the number',
+  '每年重新开始计数': 'Start a new sequence each year',
+  '每年重新计数需要编号包含年份。': 'A yearly sequence requires the year in the number.',
+  '已保存配置的下一编号': 'Next number from saved settings',
+  '格式示例': 'Format example',
+  '编号仅在正式创建单据时分配；并发开票可能改变下一编号。': 'A number is assigned only when a document is issued. Concurrent document creation may change the next number.',
+  '示例使用当前年份和填写的起始号，仅展示格式。': 'The example uses the current year and the entered starting number to show the format only.',
+  '已签发 {count} 张；最近单据编号：{number}。': '{count} issued; last issued number: {number}.',
+  '当前已保存格式修改起始号时，最低可用值为 {number}。保留原起始号可只修改格式，实际序号不会回退。': 'For the saved format, the minimum starting number is {number}. Keep the existing starting number to change the format without moving the sequence backwards.',
+  '编号刷新失败，以下为上次读取值，请重试后保存。': 'Numbering could not be refreshed. These are the last loaded values. Reload before saving.',
+  '起始编号不能小于 {number}。': 'The starting number must be at least {number}.',
+  '此编号序列已达到上限，请联系管理员。': 'This numbering sequence has reached its limit. Contact an administrator.',
+  '编号设置保存失败，请重试。': 'Numbering settings could not be saved. Please try again.',
+  '发票编号': 'Invoice numbers',
+  '贷项通知单编号': 'Credit note numbers',
+  '报价编号': 'Quote numbers',
 });
 
 const deliveryErrors = {
@@ -128,6 +191,27 @@ const deliveryErrors = {
   'Shopify Flow rejected this event; check the published trigger and workflow configuration':'Shopify Flow 拒绝了此事件，请检查已发布的触发器和工作流配置',
   'The document download window expired; create a new delivery request after review':'单据下载链接已过期，请核对后重新创建发送请求',
   'Document template style must be classic or compact':'单据版式必须为经典或紧凑',
+  'Document template style must be classic, compact or reference':'单据版式必须为经典、紧凑或参考 PDF',
+  'Numbering settings changed. Refresh and try again.':'编号设置已变更，请刷新后重试。',
+  'Starting number is below the used numbering range.':'起始编号低于已经使用的编号范围。',
+  'Document types must use distinct numbering formats.':'不同单据类型必须使用不同的编号格式。',
+  'Yearly numbering reset requires the year in the number.':'每年重新计数时，编号必须包含年份。',
+  'Invalid document numbering settings.':'单据编号设置格式无效。',
+  'Invalid document numbering fields.':'单据编号字段无效。',
+  'Invalid numbering revision.':'编号设置版本无效，请重新加载。',
+  'Numbering prefix must contain 1 to 24 letters, numbers, underscores or hyphens.':'编号前缀需为 1 至 24 位字母、数字、下划线或短横线，且以字母或数字开头。',
+  'Numbering year options must be boolean.':'编号年份选项必须为开启或关闭。',
+  'Numbering padding must be between 1 and 12.':'编号数字位数必须为 1 至 12。',
+  'Starting number must be between 1 and 2147483647.':'起始编号必须为 1 至 2147483647。',
+  'Numbering separator must be a hyphen or empty.':'编号分隔符必须为短横线或留空。',
+  'Document numbering range is exhausted.':'单据编号序列已达到上限。',
+  'Invoice website must be an HTTPS URL':'公司网站必须为 HTTPS 网址',
+  'Invoice logo must be a PNG or JPEG image up to 256 KB':'发票 Logo 必须为最大 256 KB 的 PNG 或 JPEG 图片',
+  'Invoice logo must be a PNG or JPEG data URL':'发票 Logo 必须使用 PNG 或 JPEG 图片数据',
+  'Invoice logo has an invalid PNG header':'发票 Logo 的 PNG 格式无效',
+  'Invoice logo has an invalid JPEG header':'发票 Logo 的 JPEG 格式无效',
+  'Invoice logo dimensions are invalid or too large':'发票 Logo 的尺寸无效或过大',
+  'Invoice logo metadata is too large. Export a clean PNG.':'发票 Logo 的图片元数据过大，请重新导出 PNG 后上传。',
   'accentColor must be a six-digit hex color':'品牌颜色必须为六位十六进制颜色',
   'languageMode must be customer or fixed':'语言方式必须为跟随客户或固定语言',
   'delivery.channel must be manual, resend or shopify_flow':'请选择手动、事务邮件或 Shopify Flow 渠道',
@@ -154,13 +238,26 @@ const select = (name, label, value, options, attributes = '') => `<label class="
 const check = (name, label, checked, disabled = false) => `<label class="inline-check"><input type="checkbox" name="${name}" ${checked?'checked':''} ${disabled?'disabled':''}> ${t(label)}</label>`;
 const action = (name, label, extra = '') => `<button type="button" class="button" data-communication-action="${name}" ${extra}>${t(label)}</button>`;
 const languages = [['de','Deutsch'],['en','English'],['fr','Français']];
+const invoiceDetailFields = [
+  ['brandName','品牌名称',250],['taxNumber','税务编号',100],['registrationNumber','公司注册号',100],
+  ['phone','联系电话',100],['website','公司网站',500],['paymentTerms','付款条款',500],
+  ['paymentInstructions','付款说明',2000],['bankName','银行名称',250],['accountName','账户名称',250],
+  ['iban','IBAN',64],['bic','BIC / SWIFT',32],
+];
+const invoiceDetailsDefaults = Object.fromEntries([...invoiceDetailFields.map(([name])=>[name,'']),['logoDataUrl','']]);
+for(const [name,label]of invoiceDetailFields){
+  for(const [suffix,zh]of [[' is invalid or too long',`${label}无效或过长`],[' must use plain text, not HTML',`${label}只能填写纯文本，不能使用 HTML`],[' contains an unsupported placeholder',`${label}包含不支持的变量`],[' contains an invalid placeholder',`${label}包含无效变量`]]){const en=`Invoice ${name}${suffix}`;registerTranslations({[en]:{en,zh}});}
+}
+for(const [suffix,zh]of [[' contains an unsupported field','发票补充信息包含不支持的字段'],[' must be an object','发票补充信息格式无效']]){const en=`Invoice details${suffix}`;registerTranslations({[en]:{en,zh}});}
+const numberingTypes = [['invoice','发票编号'],['credit','贷项通知单编号'],['quote','报价编号']];
+const numberingCache = new Map();
 const sections = [['store','店铺资料'],['invoices','发票模板'],['restock','到货提醒设置'],['delivery','发送渠道与 Shopify']];
 let activeSection = 'store';
 let selectedStore;
 
 export function documentSettings(ctx) {
   const original = ctx.read(key(ctx,'commerce-documents'),{settings:{}}).settings || {};
-  return {...original, languageMode:original.languageMode || (original.language?'fixed':'customer'), fallbackLanguage:original.fallbackLanguage || 'de', template:{style:'classic',accentColor:'#17674e',showSku:true,note:original.note || '',footer:original.footer || '',...original.template}, delivery:{channel:original.automaticEmail?'resend':'manual',subject:'',body:'',...original.delivery}};
+  return {...original, languageMode:original.languageMode || (original.language?'fixed':'customer'), fallbackLanguage:original.fallbackLanguage || 'de', invoiceDetails:{...invoiceDetailsDefaults,...original.invoiceDetails}, template:{style:'classic',accentColor:'#17674e',showSku:true,note:original.note || '',footer:original.footer || '',...original.template}, delivery:{channel:original.automaticEmail?'resend':'manual',subject:'',body:'',...original.delivery}};
 }
 export function restockSettings(ctx) {
   const stored = ctx.read(key(ctx,'commerce-restock'),{automatic:false});
@@ -190,9 +287,44 @@ function storePanel(ctx){
   const settings=documentSettings(ctx),seller=settings.seller || {};
   return `<form id="production-settings" class="card communication-form"><div class="settings-section"><h2>${t('开票主体')}</h2><p>${t('先保存真实的开票主体信息，再生成正式单据。')}</p><div class="form-grid">${formField('entity','公司开票主体',seller.name || '','required maxlength="250"')}${formField('vat','VAT 注册号',seller.vatNumber || '','maxlength="100"')}${formField('countryCode','开票主体国家代码',seller.countryCode || ctx.runtime.currentStore?.country || 'DE','required minlength="2" maxlength="2"')}${formField('sender','开票主体联系邮箱',seller.email || '','type="email" maxlength="254"')}${textarea('address','开票主体地址（每行一段）',(seller.address || []).join('\n'),3,'required')}</div><div class="communication-checks">${check('automaticInvoices','付款后自动生成发票',settings.automaticInvoices)}${check('automaticCreditNotes','退款后自动生成贷项通知单',settings.automaticCreditNotes)}</div></div><div class="settings-save"><button type="submit" class="button button-primary">${t('保存设置到云端')}</button></div></form>`;
 }
+function invoiceDetailField(name,settings,rows=0){
+  const [,label,max]=invoiceDetailFields.find(([field])=>field===name);
+  const field=rows?textarea(name,label,settings.invoiceDetails[name],rows,`maxlength="${max}"`):formField(name,label,settings.invoiceDetails[name],`maxlength="${max}" ${name==='website'?'type="url" placeholder="https://" pattern="https://.*"':name==='phone'?'type="tel"':''}`);
+  return name==='website'?field.replace('</label>',`<small>${t('使用 https:// 开头的完整网址。')}</small></label>`):field;
+}
+function logoPreview(source){
+  return /^data:image\/(png|jpeg);base64,[A-Za-z0-9+/=]+$/.test(source || '')?`<img src="${esc(source)}" alt="${t('品牌 Logo（可选）')}">`:`<span>${t('未设置 Logo')}</span>`;
+}
+function numberingFormat(settings){
+  const separator=settings.separator || '',parts=[settings.prefix || ''];
+  if(settings.includeYear)parts.push(String(new Date().getUTCFullYear()));
+  parts.push(String(settings.startNumber || 1).padStart(Math.min(12,Math.max(1,Number(settings.padding)||1)),'0'));
+  return parts.join(separator);
+}
+function numberingTypeFields(type,label,settings,summary){
+  return `<details class="communication-numbering-type" ${type==='invoice'?'open':''}><summary><strong>${t(label)}</strong><span>${t('已保存配置的下一编号')} <code>${esc(summary.exhausted?t('此编号序列已达到上限，请联系管理员。'):summary.previewNumber || '—')}</code></span></summary><div class="communication-numbering-fields"><div class="form-grid">${formField(`${type}.prefix`,'编号前缀',settings.prefix,'required maxlength="24" pattern="[A-Za-z0-9][A-Za-z0-9_\\-]{0,23}"')}${select(`${type}.separator`,'分隔符',settings.separator,[['-','短横线（-）'],['','无分隔符']])}${formField(`${type}.startNumber`,'起始编号',settings.startNumber,'type="number" min="1" max="2147483647" step="1" required')}${formField(`${type}.padding`,'最少数字位数',settings.padding,'type="number" min="1" max="12" step="1" required')}</div><div class="communication-checks">${check(`${type}.includeYear`,'编号包含年份',settings.includeYear)}${check(`${type}.resetYearly`,'每年重新开始计数',settings.resetYearly,!settings.includeYear)}</div><p class="muted">${t('每年重新计数需要编号包含年份。')}</p><div class="communication-numbering-example"><span>${t('格式示例')}</span><code data-numbering-example="${type}">${esc(numberingFormat(settings))}</code></div><p class="communication-numbering-hint">${t('示例使用当前年份和填写的起始号，仅展示格式。')}</p>${summary.usedCount?`<p class="communication-numbering-hint">${t('已签发 {count} 张；最近单据编号：{number}。',{count:esc(summary.usedCount),number:esc(summary.lastNumber ?? '—')})}</p>`:''}<p class="communication-numbering-hint">${t('当前已保存格式修改起始号时，最低可用值为 {number}。保留原起始号可只修改格式，实际序号不会回退。',{number:esc(summary.minimumStartNumber ?? 1)})}</p></div></details>`;
+}
+function numberingContents(ctx){
+  const state=numberingCache.get(ctx.store);
+  if(!state?.data)return `<div class="settings-section"><p role="status">${t(state?.failed?'暂时无法加载编号设置。':'正在加载编号设置…')}</p>${state?.failed?`<button type="button" class="button" data-numbering-reload>${t('重新加载编号')}</button>`:''}</div>`;
+  const data=state.data;
+  return `<form id="communication-numbering-form" class="communication-form"><div class="settings-section">${state.failed?`<p class="communication-numbering-hint" role="alert">${t('编号刷新失败，以下为上次读取值，请重试后保存。')}</p>`:''}${numberingTypes.map(([type,label])=>numberingTypeFields(type,label,data.settings[type],data.types[type])).join('')}<p class="communication-numbering-hint">${t('编号仅在正式创建单据时分配；并发开票可能改变下一编号。')}</p></div><div class="settings-save"><button type="submit" class="button button-primary" ${state.pending||state.failed?'disabled':''}>${t('保存编号设置')}</button><button type="button" class="button" data-numbering-reload ${state.pending?'disabled':''}>${t('重新加载编号')}</button><span class="communication-numbering-status" data-numbering-status role="status" aria-live="polite">${state.pending?t('正在加载编号设置…'):''}</span></div></form>`;
+}
+function numberingPanel(ctx){return `<section id="communication-numbering" class="card communication-numbering"><div class="settings-section communication-numbering-heading"><h2>${t('单据编号')}</h2><p>${t('独立保存编号设置；不会生成单据、占用编号或改变已签发单据。')}</p></div><div data-numbering-container data-numbering-store="${esc(ctx.store)}">${numberingContents(ctx)}</div></section>`;}
 function invoicePanel(ctx){
-  const settings=documentSettings(ctx),template=settings.template;
-  return nativePrintCard(ctx)+`<form id="communication-invoices" class="card communication-form"><div class="settings-section"><h2>${t('Commerce Suite PDF 模板')}</h2><p>${t('模板调整只影响以后生成的单据，已签发单据保持原样。')}</p><div class="form-grid">${select('style','版式',template.style,[['classic','经典'],['compact','紧凑']])}${formField('accentColor','品牌颜色',template.accentColor,'type="color"')}${textarea('note','默认备注',template.note,3,'maxlength="4000"')}${textarea('footer','页脚与付款说明',template.footer,3,'maxlength="2000"')}</div>${check('showSku','显示 SKU',template.showSku!==false)}${languageFields(settings)}<div class="communication-subheading"><h3>${t('邮件内容')}</h3><p>${t('留空使用客户语言对应的默认文案。')}</p><p class="communication-email-scope">${t('以下邮件文案只用于直接事务邮件发送。Shopify Messaging 的邮件内容请在原生应用中编辑。')}</p><div class="communication-preview-actions">${nativeLink(ctx,'messaging','打开 Shopify Messaging')}</div></div><div class="form-grid">${formField('subject','邮件主题',settings.delivery.subject,'maxlength="200"')}${textarea('body','邮件正文',settings.delivery.body,4,'maxlength="4000"')}</div>${tokens(['shop_name','customer_name','document_number','document_type','order_reference'])}${previewButtons('invoice')}${previewButtons('document-email')}</div><div class="settings-save"><button type="submit" class="button button-primary">${t('保存发票模板')}</button></div></form>`;
+  const settings=documentSettings(ctx),template=settings.template,seller=settings.seller || {};
+  return nativePrintCard(ctx)+`<form id="communication-invoices" class="card communication-form"><div class="settings-section">
+    <div class="communication-invoice-header"><div><span class="communication-eyebrow">${t('Commerce Suite PDF 模板')}</span><h2>${t('模板、品牌与开票信息')}</h2><p>${t('在同一页面管理 PDF 版式、公司信息和付款字段。编号在下方独立保存。')}</p></div><a class="button" href="#communication-numbering">${t('查看编号设置')}</a></div>
+    <p class="communication-template-scope">${t('模板调整只影响以后生成的单据，已签发单据保持原样。')}</p>
+    <div class="communication-subheading communication-first-heading"><h3>${t('品牌与版式')}</h3><p>${t('参考版式使用黑白 A4、三列地址和订单明细；品牌颜色仅用于经典与紧凑版式。')}</p></div>
+    <div class="form-grid">${select('style','版式',template.style,[['reference','参考 PDF（黑白 A4）'],['classic','经典'],['compact','紧凑']])}${formField('accentColor','品牌颜色',template.accentColor,`type="color" ${template.style==='reference'?'disabled':''}`)}${invoiceDetailField('brandName',settings)}</div>
+    <div class="communication-logo-editor"><div class="communication-logo-preview" data-invoice-logo-preview>${logoPreview(settings.invoiceDetails.logoDataUrl)}</div><div><label class="field" for="invoice-logo-file">${t('品牌 Logo（可选）')}</label><input class="input" id="invoice-logo-file" type="file" accept="image/png,image/jpeg" aria-label="${t('选择 Logo')}"><input type="hidden" name="logoDataUrl" value="${esc(settings.invoiceDetails.logoDataUrl)}"><p class="communication-logo-help">${t('PNG 或 JPEG，最大 256 KB。文件只在预览或保存时提交到本应用，不上传第三方。')}</p><div class="communication-preview-actions">${action('logo-reference','使用参考 Logo')}${action('logo-remove','移除 Logo')}</div><p class="communication-logo-status" data-logo-status role="status" aria-live="polite"></p></div></div>
+    <div class="communication-checks">${check('showSku','显示 SKU',template.showSku!==false)}</div>
+    <div class="communication-subheading"><h3>${t('公司与税务信息')}</h3><p>${t('此处与“店铺资料”使用同一份开票主体信息。请填写真实资料，留空的可选字段不会显示在 PDF 中。')}</p></div>
+    <div class="form-grid">${formField('entity','公司开票主体',seller.name || '','maxlength="250"')}${formField('vat','VAT 注册号',seller.vatNumber || '','maxlength="100"')}${formField('countryCode','开票主体国家代码',seller.countryCode || ctx.runtime.currentStore?.country || '','minlength="2" maxlength="2"')}${formField('sender','开票主体联系邮箱',seller.email || '','type="email" maxlength="254"')}${textarea('address','开票主体地址（每行一段）',(seller.address || []).join('\n'),3)}${invoiceDetailField('taxNumber',settings)}${invoiceDetailField('registrationNumber',settings)}${invoiceDetailField('phone',settings)}${invoiceDetailField('website',settings)}</div>
+    <div class="communication-subheading"><h3>${t('付款与银行信息')}</h3></div><div class="form-grid">${invoiceDetailField('paymentTerms',settings,3)}${invoiceDetailField('paymentInstructions',settings,3)}${invoiceDetailField('bankName',settings)}${invoiceDetailField('accountName',settings)}${invoiceDetailField('iban',settings)}${invoiceDetailField('bic',settings)}</div>
+    <div class="communication-subheading"><h3>${t('备注与页脚')}</h3></div><div class="form-grid">${textarea('note','默认备注',template.note,3,'maxlength="4000"')}${textarea('footer','页脚与付款说明',template.footer,3,'maxlength="2000"')}</div>
+    ${languageFields(settings)}<div class="communication-subheading"><h3>${t('邮件内容')}</h3><p>${t('留空使用客户语言对应的默认文案。')}</p><p class="communication-email-scope">${t('以下邮件文案只用于直接事务邮件发送。Shopify Messaging 的邮件内容请在原生应用中编辑。')}</p><div class="communication-preview-actions">${nativeLink(ctx,'messaging','打开 Shopify Messaging')}</div></div><div class="form-grid">${formField('subject','邮件主题',settings.delivery.subject,'maxlength="200"')}${textarea('body','邮件正文',settings.delivery.body,4,'maxlength="4000"')}</div>${tokens(['shop_name','customer_name','document_number','document_type','order_reference'])}${previewButtons('invoice')}${previewButtons('document-email')}</div><div class="settings-save"><button type="submit" class="button button-primary">${t('保存发票模板')}</button></div></form>${numberingPanel(ctx)}`;
 }
 function restockPanel(ctx){
   const settings=restockSettings(ctx),template=settings.template,state=channelState(ctx,'restock',settings.delivery.channel);
@@ -223,8 +355,9 @@ export function openSettingsSection(ctx,section){
 function error(ctx,e){if(!e.notified)ctx.toast(translateError(e.message)||t('操作失败，请重试'));}
 function languageFromForm(form,existing){const fields=new FormData(form);return {...existing,languageMode:String(fields.get('languageMode')||existing.languageMode||'customer'),fallbackLanguage:String(fields.get('fallbackLanguage')||existing.fallbackLanguage||'de'),language:form.elements.namedItem('language')?.value||existing.language||existing.fallbackLanguage||'de'};}
 function documentFromForm(ctx,form){
+  if(form.dataset.logoLoading==='true')throw new Error(t('正在读取 Logo…'));
   const fields=new FormData(form),previous=documentSettings(ctx);
-  return {...languageFromForm(form,previous),template:{...previous.template,style:String(fields.get('style')),accentColor:String(fields.get('accentColor')),showSku:fields.has('showSku'),note:String(fields.get('note')||''),footer:String(fields.get('footer')||'')},delivery:{...previous.delivery,subject:String(fields.get('subject')||''),body:String(fields.get('body')||'')}};
+  return {...languageFromForm(form,previous),seller:{...previous.seller,name:String(fields.get('entity')||'').trim(),address:String(fields.get('address')||'').split('\n').map(value=>value.trim()).filter(Boolean),countryCode:String(fields.get('countryCode')||'').trim().toUpperCase(),vatNumber:String(fields.get('vat')||'').trim(),email:String(fields.get('sender')||'').trim()},invoiceDetails:{...previous.invoiceDetails,...Object.fromEntries(invoiceDetailFields.map(([name])=>[name,String(fields.get(name)||'').trim()])),logoDataUrl:String(fields.get('logoDataUrl')||'')},template:{...previous.template,style:String(fields.get('style')),accentColor:form.elements.namedItem('accentColor')?.value || previous.template.accentColor,showSku:fields.has('showSku'),note:String(fields.get('note')||''),footer:String(fields.get('footer')||'')},delivery:{...previous.delivery,subject:String(fields.get('subject')||''),body:String(fields.get('body')||'')}};
 }
 function restockFromForm(ctx,form){
   const fields=new FormData(form),previous=restockSettings(ctx);
@@ -241,6 +374,59 @@ async function preview(ctx,form,kind,pdf=false){
   ctx.openModal(t('模板预览'),`<p class="communication-preview-notice">${t('仅用于预览，不会创建正式单据、占用单号或发送消息。')}</p>${result.subject?`<p class="communication-preview-subject"><strong>${t('示例邮件主题')}:</strong> ${esc(result.subject)}</p>`:''}<iframe class="communication-preview-frame" sandbox title="${t('模板预览')}" srcdoc="${esc(result.html)}"></iframe>`);
 }
 
+async function readLogo(file){
+  if(!file || !['image/png','image/jpeg'].includes(file.type) || file.size<1 || file.size>256*1024)throw new Error(t('请选择不超过 256 KB 的 PNG 或 JPEG 图片。'));
+  const source=await new Promise((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.onerror=()=>reject(new Error(t('无法读取此图片，请选择有效的 PNG 或 JPEG。')));reader.readAsDataURL(file);});
+  await new Promise((resolve,reject)=>{const image=new Image();image.onload=()=>image.naturalWidth>0&&image.naturalHeight>0&&image.naturalWidth<=4096&&image.naturalHeight<=4096&&image.naturalWidth*image.naturalHeight<=4000000?resolve():reject(new Error(t('无法读取此图片，请选择有效的 PNG 或 JPEG。')));image.onerror=()=>reject(new Error(t('无法读取此图片，请选择有效的 PNG 或 JPEG。')));image.src=source;});
+  return source;
+}
+async function setInvoiceLogo(ctx,form,sourceFile){
+  if(form.dataset.logoLoading==='true')return;
+  form.dataset.logoLoading='true';
+  const fileInput=form.querySelector('#invoice-logo-file');if(fileInput)fileInput.disabled=true;
+  const status=form.querySelector('[data-logo-status]');status.textContent=t('正在读取 Logo…');
+  try{const source=await readLogo(await sourceFile());if(!form.isConnected)return;form.elements.namedItem('logoDataUrl').value=source;form.querySelector('[data-invoice-logo-preview]').innerHTML=logoPreview(source);status.textContent=t('Logo 已选取，预览或保存后应用。');}catch(e){status.textContent=translateError(e.message);error(ctx,e);}finally{delete form.dataset.logoLoading;if(fileInput)fileInput.disabled=false;}
+}
+function numberingFormSettings(form,existing){
+  const fields=new FormData(form);
+  return Object.fromEntries(numberingTypes.map(([type])=>[type,{...existing[type],prefix:String(fields.get(`${type}.prefix`)||'').trim(),separator:String(fields.get(`${type}.separator`)||''),padding:Number(fields.get(`${type}.padding`)),startNumber:Number(fields.get(`${type}.startNumber`)),includeYear:fields.has(`${type}.includeYear`),resetYearly:fields.has(`${type}.resetYearly`)}]));
+}
+function bindNumberingForm(ctx,container){
+  container.querySelectorAll('[data-numbering-reload]').forEach(button=>button.addEventListener('click',()=>loadNumbering(ctx,container)));
+  const form=container.querySelector('#communication-numbering-form');if(!form)return;
+  const validateDraft=()=>{
+    const data=numberingCache.get(ctx.store)?.data;if(!data)return;
+    for(const [type]of numberingTypes){
+      const year=form.elements.namedItem(`${type}.includeYear`),reset=form.elements.namedItem(`${type}.resetYearly`),start=form.elements.namedItem(`${type}.startNumber`);
+      if(!year.checked)reset.checked=false;reset.disabled=!year.checked;
+      start.setCustomValidity('');
+    }
+    const draft=numberingFormSettings(form,data.settings);
+    for(const [type]of numberingTypes)form.querySelector(`[data-numbering-example="${type}"]`).textContent=numberingFormat(draft[type]);
+  };
+  form.addEventListener('input',validateDraft);form.addEventListener('change',validateDraft);
+  form.addEventListener('submit',async event=>{
+    event.preventDefault();validateDraft();if(!form.reportValidity())return;
+    const state=numberingCache.get(ctx.store);if(!state?.data||state.pending||state.failed)return;
+    state.pending=true;const controls=[...form.querySelectorAll('button')];controls.forEach(button=>button.disabled=true);
+    try{
+      const result=await ctx.api(`/api/stores/${encodeURIComponent(ctx.store)}/documents/numbering`,{method:'PUT',body:{revision:state.data.revision,settings:numberingFormSettings(form,state.data.settings)}});
+      if(!validNumbering(result))throw new Error(t('编号设置保存失败，请重试。'));
+      state.data=result;state.pending=false;state.failed=false;
+      updateNumberingContainer(ctx);
+      ctx.toast(t('编号设置已保存'));
+    }catch(e){state.pending=false;if(e.status===409){await loadNumbering(ctx,container);ctx.toast(t('编号已刷新，请检查后再保存。'));}else{error(ctx,e);controls.forEach(button=>button.disabled=false);}}
+  });
+}
+function validNumbering(data){return data&&Number.isInteger(data.revision)&&numberingTypes.every(([type])=>data.settings?.[type]&&data.types?.[type]);}
+function updateNumberingContainer(ctx){const container=[...document.querySelectorAll('[data-numbering-container]')].find(element=>element.dataset.numberingStore===ctx.store);if(container){container.innerHTML=numberingContents(ctx);bindNumberingForm(ctx,container);}}
+async function loadNumbering(ctx,container){
+  const state=numberingCache.get(ctx.store) || {};if(state.pending)return;numberingCache.set(ctx.store,state);state.pending=true;state.failed=false;
+  container.querySelectorAll('button').forEach(button=>button.disabled=true);
+  const status=container.querySelector('[data-numbering-status]');if(status)status.textContent=t('正在加载编号设置…');
+  try{const result=await ctx.api(`/api/stores/${encodeURIComponent(ctx.store)}/documents/numbering`);if(!validNumbering(result))throw new Error(t('暂时无法加载编号设置。'));state.data=result;}catch(e){state.failed=true;error(ctx,e);}finally{state.pending=false;updateNumberingContainer(ctx);}
+}
+
 export function bindCommunicationSettings(ctx){
   document.querySelectorAll('[data-settings-section]').forEach(button=>{
     button.addEventListener('click',()=>openSettingsSection(ctx,button.dataset.settingsSection));
@@ -250,8 +436,16 @@ export function bindCommunicationSettings(ctx){
     const [kind,value]=button.dataset.communicationAction.split(':');
     if(kind==='section')return openSettingsSection(ctx,value);
     const form=button.closest('form');button.disabled=true;
-    try{if(kind==='preview'||kind==='preview-pdf')await preview(ctx,form,value,kind==='preview-pdf');}catch(e){error(ctx,e);}finally{button.disabled=false;}
+    try{
+      if(kind==='preview'||kind==='preview-pdf')await preview(ctx,form,value,kind==='preview-pdf');
+      if(kind==='logo-reference')await setInvoiceLogo(ctx,form,async()=>{const response=await fetch('/assets/ritfit-invoice-logo.png',{credentials:'same-origin'});if(!response.ok)throw new Error(t('无法读取此图片，请选择有效的 PNG 或 JPEG。'));return response.blob();});
+      if(kind==='logo-remove'&&form.dataset.logoLoading!=='true'){form.elements.namedItem('logoDataUrl').value='';form.querySelector('#invoice-logo-file').value='';form.querySelector('[data-invoice-logo-preview]').innerHTML=logoPreview('');form.querySelector('[data-logo-status]').textContent=t('Logo 已移除，保存后生效。');}
+    }catch(e){error(ctx,e);}finally{button.disabled=false;}
   }));
+  const invoiceForm=document.querySelector('#communication-invoices');
+  invoiceForm?.querySelector('#invoice-logo-file')?.addEventListener('change',event=>{const file=event.target.files?.[0];if(file)setInvoiceLogo(ctx,invoiceForm,async()=>file);});
+  invoiceForm?.elements.namedItem('style')?.addEventListener('change',()=>{invoiceForm.elements.namedItem('accentColor').disabled=invoiceForm.elements.namedItem('style').value==='reference';});
+  const numberingContainer=document.querySelector('[data-numbering-container]');if(numberingContainer){bindNumberingForm(ctx,numberingContainer);loadNumbering(ctx,numberingContainer);}
   document.querySelectorAll('#communication-invoices,#communication-restock').forEach(form=>form.elements.namedItem('languageMode')?.addEventListener('change',()=>{form.elements.namedItem('language').disabled=form.elements.namedItem('languageMode').value==='customer';}));
   document.querySelectorAll('#communication-restock,#communication-delivery').forEach(form=>form.elements.namedItem('channel')?.addEventListener('change',()=>{
     const isRestock=form.id==='communication-restock',channel=form.elements.namedItem('channel').value;

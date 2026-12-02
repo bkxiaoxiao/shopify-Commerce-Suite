@@ -4,6 +4,9 @@ CREATE TABLE IF NOT EXISTS products(shop_id text NOT NULL,id text NOT NULL,data 
 CREATE TABLE IF NOT EXISTS orders(shop_id text NOT NULL,id text NOT NULL,data jsonb NOT NULL,updated_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(shop_id,id));
 CREATE TABLE IF NOT EXISTS document_sequences(shop_id text NOT NULL,series text NOT NULL,counter integer NOT NULL,PRIMARY KEY(shop_id,series));
 CREATE TABLE IF NOT EXISTS documents(shop_id text NOT NULL,id text NOT NULL,source_key text NOT NULL,snapshot jsonb NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(shop_id,id),UNIQUE(shop_id,source_key));
+CREATE TABLE IF NOT EXISTS document_numbering_locks(shop_id text PRIMARY KEY);
+CREATE TABLE IF NOT EXISTS document_number_reservations(shop_id text NOT NULL,number text NOT NULL,doc_type text,series text,counter integer,document_id text NOT NULL,created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(shop_id,number));
+INSERT INTO document_number_reservations(shop_id,number,doc_type,document_id,created_at) SELECT shop_id,snapshot->>'number',snapshot->>'type',id,created_at FROM documents WHERE jsonb_typeof(snapshot->'number')='string' AND snapshot->>'number'<>'' ON CONFLICT(shop_id,number) DO NOTHING;
 CREATE TABLE IF NOT EXISTS subscriptions(shop_id text NOT NULL,id text NOT NULL,email text NOT NULL,variant_id text NOT NULL,market text NOT NULL,data jsonb NOT NULL,active boolean NOT NULL DEFAULT true,created_at timestamptz NOT NULL DEFAULT now(),PRIMARY KEY(shop_id,id),UNIQUE(shop_id,email,variant_id,market));
 CREATE TABLE IF NOT EXISTS jobs(id text PRIMARY KEY,shop_id text NOT NULL,kind text NOT NULL,payload jsonb NOT NULL,status text NOT NULL DEFAULT 'pending',attempts integer NOT NULL DEFAULT 0,run_at timestamptz NOT NULL DEFAULT now(),lease_until timestamptz,lease_token text,last_error text,created_at timestamptz NOT NULL DEFAULT now(),finished_at timestamptz);
 CREATE INDEX IF NOT EXISTS jobs_claim_idx ON jobs(status,run_at);

@@ -18,6 +18,12 @@ const invoice = () => createInvoiceSnapshot({ order: orderFromWebhook(payload())
 const refund = () => ({ id: 55, order_id: 123, created_at: '2026-11-25T02:00:00Z', refund_line_items: [{ line_item_id: 11, quantity: 1, subtotal: '90.00', total_tax: '18.00' }], refund_shipping_lines: [], order_adjustments: [], transactions: [{ kind: 'refund', status: 'success', amount: '108.00', currency: 'GBP' }] });
 const set = (gbp, eur) => ({ shop_money: { amount: gbp, currency_code: 'GBP' }, presentment_money: { amount: eur, currency_code: 'EUR' } });
 
+test('webhook invoice metadata keeps shipping and billing separate without inventing payment or delivery data', () => {
+  const source=payload(); assert.equal(orderFromWebhook(source).shippingAddress,null);
+  source.shipping_address={address1:'Delivery street',city:'London',country_code:'GB'};
+  const order=orderFromWebhook(source); assert.equal(order.shippingAddress.name,''); assert.equal(order.customer.name,'Emma Example'); assert.deepEqual(order.shippingAddress.address,['Delivery street','London']);assert.equal(order.financialStatus,'PAID');assert.equal(order.createdAt,source.created_at);
+});
+
 test('paid REST-shaped webhook becomes an integer canonical order without mutating input', () => {
   const source = payload(); const before = structuredClone(source);
   const order = orderFromWebhook(source);

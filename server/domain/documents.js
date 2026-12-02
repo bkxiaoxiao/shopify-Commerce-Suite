@@ -10,7 +10,7 @@
  * plus canonical amounts for that refund. A whole order is never silently
  * converted into a full credit. Returned snapshots are detached and frozen.
  */
-import { validateDocumentTemplate, validateDocumentDelivery, interpolateTemplate, resolveDocumentLanguage } from './communication-settings.js';
+import { validateDocumentTemplate, validateDocumentDelivery, validateInvoiceDetails, interpolateTemplate, resolveDocumentLanguage } from './communication-settings.js';
 
 const TYPES = new Set(['invoice', 'credit', 'quote']);
 const TEXT = {
@@ -326,6 +326,8 @@ export function createInvoiceSnapshot({ order, settings = {}, number, type = 'in
   try { Intl.getCanonicalLocales(language); } catch { invalid('Invalid document language'); }
   const template = validateDocumentTemplate(settings.template ?? {});
   const templateValues = { shop_name: seller.name, customer_name: customer.name, document_number: documentNumber, document_type: (TEXT[language.split('-')[0]] ?? TEXT.en)[type], order_reference: text(order.name ?? order.reference ?? order.id, 200) };
+  const invoiceDetails = validateInvoiceDetails(settings.invoiceDetails ?? {});
+  for (const key of ['paymentTerms', 'paymentInstructions']) invoiceDetails[key] = interpolateTemplate(invoiceDetails[key], templateValues);
   const hasTemplateNote = Object.hasOwn(settings.template ?? {}, 'note');
   const hasTemplateFooter = Object.hasOwn(settings.template ?? {}, 'footer');
   const note = order.note ?? (hasTemplateNote ? interpolateTemplate(template.note, templateValues) : settings.note);
@@ -343,7 +345,11 @@ export function createInvoiceSnapshot({ order, settings = {}, number, type = 'in
     version: 1, type, number: documentNumber, orderId: text(order.id, 150), orderReference: text(order.name ?? order.reference ?? order.id, 200),
     sourceRefundId: normalized.sourceRefundId, originalInvoiceNumber: text(settings.originalInvoiceNumber ?? order.originalInvoiceNumber, 100) || null,
     currency: normalized.currency, shopCurrency: currencyCode(order.shopCurrency ?? order.currencyCode ?? normalized.currency), language, issuedAt, supplyDate: date(order.supplyDate ?? settings.supplyDate, 'supplyDate', false), validUntil: date(order.validUntil, 'validUntil', false),
-    seller, customer, taxesIncluded: normalized.taxesIncluded, lines, totals,
+    seller, customer, shippingAddress: order.shippingAddress ? party(order.shippingAddress) : null,
+    paymentStatus: text(order.paymentStatus ?? order.financialStatus ?? order.displayFinancialStatus, 50) || null,
+    orderDate: date(order.orderDate ?? order.createdAt, 'orderDate', false),
+    invoiceDetails,
+    taxesIncluded: normalized.taxesIncluded, lines, totals,
     totalMinor: totals.totalMinor, vatInGbpMinor: vatInGbpMinor == null ? null : vatInGbpMinor * sign,
     vatConversion: settings.vatConversion ? { source: text(settings.vatConversion.source, 200), date: date(settings.vatConversion.date, 'vatConversion.date', false), rate: text(settings.vatConversion.rate, 80) } : null,
     template, note: text(note, 4000), footer: text(footer, 2000), warnings,
@@ -374,9 +380,251 @@ export function renderDocumentEmail(snapshot, delivery = {}) {
   return { subject, html, text: body };
 }
 
+const REFERENCE_TEXT = {
+  en: { invoice: 'Invoice', credit: 'Credit note', quote: 'Quotation', payment: 'Payment status', paid: 'Paid', pending: 'Pending', authorized: 'Authorized', partially_paid: 'Partially paid', partially_refunded: 'Partially refunded', refunded: 'Refunded', voided: 'Voided', unknown: 'Not recorded', soldBy: 'Sold by', billing: 'Billing address', shipping: 'Shipping address', seller: 'Seller', missingShipping: 'Not provided', order: 'Order information', orderDate: 'Order date', orderReference: 'Order number / reference', details: 'Invoice details', quantity: 'Qty', unitNet: 'Net / unit', taxRate: 'VAT rate', taxAmount: 'VAT amount', lineGross: 'Total incl. VAT', discount: 'Discounts already included', discountNet: 'Discount already included (net)', discountGross: 'Discount already included (incl. VAT)', shippingLine: 'Shipping', other: 'Other charges', breakdown: 'VAT breakdown', taxable: 'Taxable net amount', unspecified: 'Rate not supplied', noTax: 'No VAT charged', rounded: 'Net unit amounts are rounded for display. Line totals and the invoice total are authoritative.', taxNumber: 'Tax number', registrationNumber: 'Registration number', phone: 'Phone', website: 'Website', paymentTerms: 'Payment terms', paymentInstructions: 'Payment instructions', bankName: 'Bank', accountName: 'Account holder', bankDetails: 'Bank details', continued: 'continued', page: 'Page', preview: 'SAMPLE / PREVIEW' },
+  de: { invoice: 'Rechnung', credit: 'Gutschrift', quote: 'Angebot', payment: 'Zahlungsstatus', paid: 'Bezahlt', pending: 'Ausstehend', authorized: 'Autorisiert', partially_paid: 'Teilweise bezahlt', partially_refunded: 'Teilweise erstattet', refunded: 'Erstattet', voided: 'Storniert', unknown: 'Nicht erfasst', soldBy: 'Verkauft von', billing: 'Rechnungsadresse', shipping: 'Lieferadresse', seller: 'Verkäufer', missingShipping: 'Nicht angegeben', order: 'Bestellinformationen', orderDate: 'Bestelldatum', orderReference: 'Bestellnummer / Referenz', details: 'Rechnungsdetails', quantity: 'Menge', unitNet: 'Netto / Stück', taxRate: 'MwSt.-Satz', taxAmount: 'MwSt.-Betrag', lineGross: 'Gesamt inkl. MwSt.', discount: 'Bereits enthaltene Rabatte', discountNet: 'Rabatt bereits enthalten (netto)', discountGross: 'Rabatt bereits enthalten (inkl. MwSt.)', shippingLine: 'Versand', other: 'Sonstige Kosten', breakdown: 'Mehrwertsteuerübersicht', taxable: 'Steuerpflichtiger Nettobetrag', unspecified: 'Steuersatz nicht angegeben', noTax: 'Keine MwSt. berechnet', rounded: 'Nettostückpreise sind für die Anzeige gerundet. Maßgeblich sind die Zeilenbeträge und der Rechnungsbetrag.', taxNumber: 'Steuernummer', registrationNumber: 'Registernummer', phone: 'Telefon', website: 'Webseite', paymentTerms: 'Zahlungsbedingungen', paymentInstructions: 'Zahlungshinweise', bankName: 'Bank', accountName: 'Kontoinhaber', bankDetails: 'Bankverbindung', continued: 'Fortsetzung', page: 'Seite', preview: 'MUSTER / VORSCHAU' },
+  fr: { invoice: 'Facture', credit: 'Avoir', quote: 'Devis', payment: 'Paiement', paid: 'Payé', pending: 'En attente', authorized: 'Autorisé', partially_paid: 'Partiellement payé', partially_refunded: 'Partiellement remboursé', refunded: 'Remboursé', voided: 'Annulé', unknown: 'Non renseigné', soldBy: 'Vendu par', billing: 'Adresse de facturation', shipping: 'Adresse de livraison', seller: 'Vendeur', missingShipping: 'Non renseignée', order: 'Informations de commande', orderDate: 'Date de commande', orderReference: 'Numéro de commande / référence', details: 'Détails de la facture', quantity: 'Qté', unitNet: 'HT / unité', taxRate: 'Taux de TVA', taxAmount: 'Montant TVA', lineGross: 'Total TTC', discount: 'Remises déjà incluses', discountNet: 'Remise déjà incluse (HT)', discountGross: 'Remise déjà incluse (TTC)', shippingLine: 'Livraison', other: 'Autres frais', breakdown: 'Récapitulatif de TVA', taxable: 'Base imposable HT', unspecified: 'Taux non fourni', noTax: 'Aucune TVA facturée', rounded: 'Les prix unitaires HT sont arrondis pour affichage. Les montants des lignes et le total de la facture font foi.', taxNumber: 'Numéro fiscal', registrationNumber: "Numéro d’immatriculation", phone: 'Téléphone', website: 'Site web', paymentTerms: 'Conditions de paiement', paymentInstructions: 'Instructions de paiement', bankName: 'Banque', accountName: 'Titulaire du compte', bankDetails: 'Coordonnées bancaires', continued: 'suite', page: 'Page', preview: 'EXEMPLE / APERÇU' },
+};
+
+function referenceData(snapshot, template) {
+  const t = labels(snapshot);
+  const language = snapshot.language?.split('-')[0];
+  const r = { ...(REFERENCE_TEXT[language] ?? REFERENCE_TEXT.en), vatId: ({ en: 'VAT ID', de: 'USt-IdNr.', fr: 'N° TVA' })[language] ?? 'VAT ID', ...(language === 'de' ? { taxRate: 'USt. %' } : {}) };
+  // Payment text has already been resolved against the issued customer and
+  // number. It remains plain text even if a customer's literal name has '<'.
+  const { paymentTerms, paymentInstructions, ...staticDetails } = snapshot.invoiceDetails ?? {};
+  const details = { ...validateInvoiceDetails(staticDetails), paymentTerms: text(paymentTerms, 4000), paymentInstructions: text(paymentInstructions, 6000) };
+  const cleanStatus = String(snapshot.paymentStatus ?? '').toLowerCase().replace(/[ -]/g, '_');
+  const status = Object.hasOwn(r, cleanStatus) && ['paid', 'pending', 'authorized', 'partially_paid', 'partially_refunded', 'refunded', 'voided'].includes(cleanStatus) ? r[cleanStatus] : r.unknown;
+  const summary = [[r.payment, status], [r.soldBy, snapshot.seller.name], ...(snapshot.seller.vatNumber ? [[r.vatId, snapshot.seller.vatNumber]] : []), [t.issued, snapshot.issuedAt], ...(snapshot.supplyDate ? [[t.supply, snapshot.supplyDate]] : []), [t.number, snapshot.number], ...(snapshot.originalInvoiceNumber ? [[t.original, snapshot.originalInvoiceNumber]] : []), ...(snapshot.validUntil ? [[t.valid, snapshot.validUntil]] : []), [t.total, money(snapshot.totalMinor, snapshot)]];
+  const sellerExtra = [['taxNumber', details.taxNumber], ['registrationNumber', details.registrationNumber], ['phone', details.phone], ['website', details.website]].filter(([, value]) => value).map(([key, value]) => `${r[key]}: ${value}`);
+  const discount = sum(snapshot.lines.map(line => line.discountMinor));
+  const totalRows = [[t.subtotal, snapshot.totals.subtotalMinor], [t.shipping, snapshot.totals.shippingNetMinor], ...(discount ? [[snapshot.taxesIncluded ? r.discountGross : r.discountNet, -discount, undefined, true]] : []), [t.vat, snapshot.totals.taxMinor], ...(snapshot.totals.otherChargesMinor ? [[r.other, snapshot.totals.otherChargesMinor]] : []), ...(snapshot.vatInGbpMinor != null ? [[t.taxGbp, snapshot.vatInGbpMinor, 'GBP']] : []), [t.total, snapshot.totalMinor]];
+  const taxes = new Map();
+  for (const line of snapshot.lines) {
+    const entries = line.taxes.length ? line.taxes : [{ rate: 0, taxMinor: 0, title: r.noTax }];
+    for (const tax of entries) {
+      const key = tax.rate == null ? 'unknown' : String(tax.rate);
+      const row = taxes.get(key) ?? { label: tax.rate == null ? r.unspecified : `${Number((tax.rate * 100).toFixed(4))}%`, netMinor: 0, taxMinor: 0 };
+      row.taxMinor = sum([row.taxMinor, tax.taxMinor]);
+      // A net base cannot be allocated between multiple tax components safely.
+      row.netMinor = row.netMinor == null || entries.length !== 1 ? null : sum([row.netMinor, line.netMinor]);
+      taxes.set(key, row);
+    }
+  }
+  if (snapshot.totals.shippingNetMinor || snapshot.totals.shippingTaxMinor) taxes.set('shipping', { label: `${r.shippingLine} (${r.unspecified})`, kind: 'shipping', netMinor: snapshot.totals.shippingNetMinor, taxMinor: snapshot.totals.shippingTaxMinor });
+  const rounded = snapshot.lines.some(line => line.netMinor % line.quantity !== 0);
+  const payment = [['paymentTerms', details.paymentTerms], ['paymentInstructions', details.paymentInstructions]].filter(([, value]) => value).map(([key, value]) => [r[key], value]);
+  const bank = [['bankName', details.bankName], ['accountName', details.accountName], ['iban', details.iban], ['bic', details.bic]].filter(([, value]) => value).map(([key, value]) => [r[key] ?? key.toUpperCase(), value]);
+  const rows = snapshot.lines.map(line => ({ description: line.title, sku: template.showSku ? line.sku : '', quantity: String(line.quantity), netUnit: money(line.netMinor / line.quantity, snapshot), rate: rateLabel(line), tax: money(line.taxMinor, snapshot), gross: money(line.grossMinor, snapshot), discount: line.discountMinor ? `${r.discount}: ${money(-line.discountMinor, snapshot)}` : '' }));
+  if (snapshot.totals.shippingNetMinor || snapshot.totals.shippingTaxMinor) rows.push({ description: r.shippingLine, sku: '', quantity: '1', netUnit: money(snapshot.totals.shippingNetMinor, snapshot), rate: '-', tax: money(snapshot.totals.shippingTaxMinor, snapshot), gross: money(sum([snapshot.totals.shippingNetMinor, snapshot.totals.shippingTaxMinor]), snapshot), discount: '' });
+  return { t, r, details, summary, sellerExtra, totalRows, taxes: [...taxes.values()], rows, rounded, payment, bank, preview: /^PREVIEW(?:-|$)/i.test(snapshot.number) };
+}
+
+function renderReferenceDocumentHtml(snapshot, template) {
+  const data = referenceData(snapshot, template); const { t, r, details } = data;
+  const partyHtml = value => `<strong>${escape(value.name)}</strong>${value.address.map(line => `<div>${escape(line)}</div>`).join('')}${value.email ? `<div>${escape(value.email)}</div>` : ''}${value.vatNumber ? `<div>${escape(r.vatId)}: ${escape(value.vatNumber)}</div>` : ''}`;
+  const lines = value => escape(value).replace(/\r?\n/g, '<br>');
+  const definition = rows => rows.map(([key, value]) => `<div class="definition"><span>${escape(key)}</span><span>${lines(value)}</span></div>`).join('');
+  const headings = [t.description, r.quantity, r.unitNet, r.taxRate, r.taxAmount, r.lineGross];
+  return `<!doctype html><html lang="${escape(snapshot.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(r[snapshot.type])} ${escape(snapshot.number)}</title><style>
+@page{size:A4;margin:18mm 14mm}*{box-sizing:border-box}body{font:12px/1.5 Arial,"Noto Sans",sans-serif;color:#111;background:white;margin:0 auto;padding:26px 38px 40px;max-width:850px}body:before{content:"";display:block;height:11px;background:#111;margin-bottom:26px}header{display:flex;justify-content:space-between;align-items:flex-start;gap:30px}.brand{font-size:29px;line-height:1.15;font-weight:800;letter-spacing:-1px;overflow-wrap:anywhere;max-width:55%}.brand img{max-width:160px;max-height:58px;object-fit:contain}h1{font-size:23px;font-weight:400;line-height:1.2;margin:0}.preview{font-weight:bold;color:#555;margin-top:10px}.intro{display:grid;grid-template-columns:1fr 1fr;gap:55px;margin:40px 0 25px}.recipient{align-self:end;padding-bottom:5px;font-size:14px;overflow-wrap:anywhere}.summary{font-size:10.5px}.definition{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:4px 0;overflow-wrap:anywhere}.definition>:last-child{text-align:right}.addresses{display:grid;grid-template-columns:1fr 1fr 1fr;gap:30px;border-top:1px solid #222;padding-top:10px}.addresses h2,.section-title{font-size:12px;font-weight:400;margin:0 0 19px}.address{font-size:11px;overflow-wrap:anywhere}.address strong{font-weight:600}.section{border-top:1px solid #222;margin-top:27px;padding-top:9px}.order .definition{grid-template-columns:150px 1fr;max-width:100%;font-size:11px}.order .definition>:last-child{text-align:left}.section-title{margin-bottom:14px}table{width:100%;border-collapse:collapse;table-layout:fixed;font-size:10px}thead{display:table-header-group}th{font-weight:400;vertical-align:bottom;padding:0 5px 12px;border-bottom:1px solid #ddd;text-align:right}td{padding:12px 5px;vertical-align:top;text-align:right;border-bottom:1px solid #e2e2e2;overflow-wrap:anywhere}th:first-child,td:first-child{text-align:left;width:36%}th:nth-child(2){width:6%}th:nth-child(3){width:15%}th:nth-child(4){width:10%}th:nth-child(5){width:15%}th:last-child{width:18%}.sku,.discount-line{font-size:9px;color:#555;margin-top:5px}.totals{max-width:420px;margin:17px 0 20px auto;font-size:11px}.totals .definition{grid-template-columns:1fr 110px}.totals .informational{font-size:9px;color:#555}.totals .grand-total{border-top:1px solid #111;padding-top:10px;margin-top:10px;font-size:14px;font-weight:600}.taxes{width:70%;margin-left:auto;font-size:10px}.taxes h2{font-size:11px;font-weight:400}.taxes th:first-child{width:45%}.taxes th:nth-child(2){width:30%}.taxes th:last-child{width:25%}.taxes th,.taxes td{padding:5px}.text-block{font-size:11px;white-space:pre-wrap;overflow-wrap:anywhere;margin-top:20px}.rounding{font-size:9px;color:#555}.payment{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin-top:24px;border-top:1px solid #ccc;padding-top:14px;font-size:10px;overflow-wrap:anywhere}.payment h2{font-size:11px;margin:0 0 8px;font-weight:500}.payment p{margin:6px 0;white-space:pre-wrap}.footer{border-top:1px solid #ccc;padding-top:12px;font-size:10px}@media print{body{max-width:none;padding:0}tr,.addresses,.totals,.payment{break-inside:avoid}header{break-after:avoid}}@media(max-width:600px){body{padding:20px 14px}.intro{gap:20px}.addresses{gap:16px}.summary,.address{font-size:10px}.taxes{width:100%}}
+.intro{margin:28px 0 20px}.addresses h2{margin-bottom:14px}.section{margin-top:21px}.section-title{margin-bottom:12px}.totals{float:right;width:55%;margin:14px 0 15px}.totals .definition{grid-template-columns:1fr 100px}.taxes{display:flow-root;width:41%;margin:14px 0 15px;font-size:9px}.taxes th:first-child{width:40%}.taxes th:nth-child(2),.taxes th:last-child{width:30%}.rounding,.text-block,.payment{clear:both}.payment{margin-top:18px;padding-top:12px}@media(max-width:600px){.totals{float:none;width:100%}.taxes{width:100%}}
+</style></head><body data-template-style="reference"><header><div class="brand">${details.logoDataUrl ? `<img alt="${escape(details.brandName || snapshot.seller.name)}" src="${escape(details.logoDataUrl)}">` : escape(details.brandName || snapshot.seller.name)}</div><div><h1>${escape(r[snapshot.type])}</h1>${data.preview ? `<div class="preview">${escape(r.preview)}</div>` : ''}</div></header><section class="intro"><div class="recipient">${partyHtml({ ...snapshot.customer, email: '', vatNumber: '' })}</div><div class="summary">${definition(data.summary)}</div></section><section class="addresses">${[[r.billing, snapshot.customer, []], [r.shipping, snapshot.shippingAddress, []], [r.seller, snapshot.seller, data.sellerExtra]].map(([heading, person, extra]) => `<div><h2>${escape(heading)}</h2><div class="address">${person ? partyHtml(person) : escape(r.missingShipping)}${extra.map(value => `<div>${escape(value)}</div>`).join('')}</div></div>`).join('')}</section><section class="section order"><h2 class="section-title">${escape(r.order)}</h2>${definition([[r.orderDate, snapshot.orderDate || '-'], [r.orderReference, snapshot.orderReference || '-']])}</section><section class="section"><h2 class="section-title">${escape(r.details)}</h2><table aria-label="${escape(r.details)}"><thead><tr>${headings.map(value => `<th>${escape(value)}</th>`).join('')}</tr></thead><tbody>${data.rows.map(row => `<tr><td>${escape(row.description)}${row.sku ? `<div class="sku">SKU: ${escape(row.sku)}</div>` : ''}${row.discount ? `<div class="discount-line">${escape(row.discount)}</div>` : ''}</td><td>${escape(row.quantity)}</td><td>${escape(row.netUnit)}</td><td>${escape(row.rate)}</td><td>${escape(row.tax)}</td><td>${escape(row.gross)}</td></tr>`).join('')}</tbody></table></section><section class="totals">${data.totalRows.map(([label, amount, currency, informational], i) => `<div class="definition${informational ? ' informational' : ''}${i === data.totalRows.length - 1 ? ' grand-total' : ''}"><span>${escape(label)}</span><span>${escape(money(amount, snapshot, currency))}</span></div>`).join('')}</section><section class="taxes"><h2>${escape(r.breakdown)}</h2><table><thead><tr><th>${escape(r.taxRate)}</th><th>${escape(t.net)}</th><th>${escape(r.taxAmount)}</th></tr></thead><tbody>${data.taxes.map(row => `<tr><td>${escape(row.label)}</td><td>${row.netMinor == null ? '-' : escape(money(row.netMinor, snapshot))}</td><td>${escape(money(row.taxMinor, snapshot))}</td></tr>`).join('')}</tbody></table></section>${data.rounded ? `<p class="rounding">${escape(r.rounded)}</p>` : ''}${snapshot.note ? `<div class="text-block">${escape(snapshot.note)}</div>` : ''}${data.payment.length || data.bank.length ? `<section class="payment"><div>${data.payment.map(([key, value]) => `<h2>${escape(key)}</h2><p>${lines(value)}</p>`).join('')}</div><div>${data.bank.length ? `<h2>${escape(r.bankDetails)}</h2>` : ''}${data.bank.map(([key, value]) => `<p>${escape(key)}: ${lines(value)}</p>`).join('')}</div></section>` : ''}${snapshot.footer ? `<footer class="text-block footer">${escape(snapshot.footer)}</footer>` : ''}</body></html>`;
+}
+
+async function renderReferenceDocumentPdf(snapshot, { font, template }) {
+  const data = referenceData(snapshot, template); const { t, r, details } = data;
+  const nonLatin = /[^\u0000-\u00ff\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u2013\u2014\u2018\u2019\u201a\u201c\u201d\u201e\u2020\u2021\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]/u;
+  if (!font) {
+    const corpus = [snapshot.number, snapshot.orderReference, snapshot.seller.name, ...snapshot.seller.address, snapshot.customer.name, ...snapshot.customer.address, ...(snapshot.shippingAddress ? [snapshot.shippingAddress.name, ...snapshot.shippingAddress.address] : []), ...snapshot.lines.flatMap(line => [line.title, ...(template.showSku ? [line.sku] : [])]), ...Object.entries(details).filter(([key]) => key !== 'logoDataUrl').map(([, value]) => value), snapshot.note, snapshot.footer].filter(Boolean).join('');
+    if (nonLatin.test(corpus)) {
+      const error = new Error('A configured Unicode PDF font is required for the document content'); error.code = 'PDF_FONT_REQUIRED'; error.status = 422; throw error;
+    }
+  }
+  const { default: PDFDocument } = await import('pdfkit');
+  const issuedDate = new Date(`${snapshot.issuedAt}T00:00:00Z`);
+  const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true, info: { Title: `${r[snapshot.type]} ${snapshot.number}`, Author: snapshot.seller.name, CreationDate: issuedDate, ModDate: issuedDate } });
+  const chunks = [];
+  const complete = new Promise((resolve, reject) => { doc.on('data', chunk => chunks.push(chunk)); doc.on('end', () => resolve(Buffer.concat(chunks))); doc.on('error', reject); });
+  try {
+    doc.font(font || 'Helvetica');
+    const left = 38, width = doc.page.width - left * 2, bottom = 787;
+    const safe = value => String(value ?? '').replace(/[\u202f\u00a0]/g, ' ');
+    // The bundled CJK variable face defaults to Thin, and selecting its named
+    // Regular variation currently breaks fontkit subsetting. Standard Latin
+    // uses stable Helvetica; all other scripts keep the proven Unicode face.
+    const fontFor = value => {
+      if (!nonLatin.test(safe(value))) return 'Helvetica';
+      if (!font) { const error = new Error('A configured Unicode PDF font is required for the document content'); error.code = 'PDF_FONT_REQUIRED'; error.status = 422; throw error; }
+      return font;
+    };
+    const wrap = (value, available, size = 8.3) => {
+      doc.fontSize(size); const result = [];
+      const fits = value => doc.font(fontFor(value)).fontSize(size).widthOfString(value) <= available;
+      for (const paragraph of safe(value).split(/\r?\n/)) {
+        let line = '';
+        for (const word of paragraph.split(/\s+/).filter(Boolean)) {
+          if (fits(line ? `${line} ${word}` : word)) { line = line ? `${line} ${word}` : word; continue; }
+          if (line) { result.push(line); line = ''; }
+          for (const character of Array.from(word)) {
+            if (line && !fits(line + character)) { result.push(line); line = ''; }
+            line += character;
+          }
+        }
+        result.push(line);
+      }
+      return result.length ? result : [''];
+    };
+    const draw = (value, x, y, available, size = 8.3, { align = 'left', color = '#111111' } = {}) => {
+      doc.font(fontFor(value)).fontSize(size).fillColor(color).text(safe(value), x, y + size * .8, { width: available, lineBreak: false, align, baseline: 'alphabetic' });
+    };
+    const rule = (y, color = '#222222', thickness = 0.5) => doc.save().strokeColor(color).lineWidth(thickness).moveTo(left, y).lineTo(left + width, y).stroke().restore();
+    const header = (continued = false) => {
+      doc.save().fillColor('#111111').rect(left, 26, width, 10).fill().restore();
+      if (continued) {
+        const brand = wrap(details.brandName || snapshot.seller.name, width * .58, 11);
+        draw(brand[0], left, 50, width * .54, 11);
+        const title = wrap(`${r[snapshot.type]} ${snapshot.number}`, width * .44, 8.5);
+        title.forEach((line, index) => draw(line, left + width * .56, 50 + index * 11, width * .44, 8.5, { align: 'right' }));
+        return Math.max(82, 62 + title.length * 11);
+      }
+      if (details.logoDataUrl) doc.image(Buffer.from(details.logoDataUrl.split(',')[1], 'base64'), left, 52, { fit: [125, 45], align: 'left', valign: 'top' });
+      else {
+        const brandSize = (details.brandName || snapshot.seller.name).length > 50 ? 12 : 24;
+        const brand = wrap(details.brandName || snapshot.seller.name, width * .58, brandSize);
+        brand.forEach((line, index) => draw(line, left, 51 + index * (brandSize + 4), width * .58, brandSize));
+      }
+      draw(r[snapshot.type], left + width * .62, 52, width * .38, 18, { align: 'right' });
+      if (data.preview) draw(r.preview, left + width * .62, 78, width * .38, 8, { align: 'right', color: '#555555' });
+      const brandSize = (details.brandName || snapshot.seller.name).length > 50 ? 12 : 24;
+      return Math.max(92, !details.logoDataUrl ? 59 + wrap(details.brandName || snapshot.seller.name, width * .58, brandSize).length * (brandSize + 4) + 7 : 92);
+    };
+    let y = header();
+    const newPage = () => { doc.addPage(); y = header(true); };
+    const ensure = height => { if (y + height > bottom) newPage(); };
+    const flowLines = (lines, { x = left, available = width, size = 8.3, lineHeight = 12, color = '#111111' } = {}) => {
+      for (const line of lines) { ensure(lineHeight); draw(line, x, y, available, size, { color }); y += lineHeight; }
+    };
+    const flowText = (value, options = {}) => flowLines(wrap(value, options.available || width, options.size || 8.3), options);
+    const summaryX = left + width * .57, summaryWidth = width * .43;
+    const summaryLines = data.summary.map(([key, value]) => ({ key: wrap(key, summaryWidth * .52 - 8, 8), value: wrap(value, summaryWidth * .48, 8) }));
+    let summaryY = y;
+    for (const row of summaryLines) {
+      const count = Math.max(row.key.length, row.value.length);
+      row.key.forEach((line, index) => draw(line, summaryX, summaryY + index * 10, summaryWidth * .52 - 8, 8));
+      row.value.forEach((line, index) => draw(line, summaryX + summaryWidth * .52, summaryY + index * 10, summaryWidth * .48, 8, { align: 'right' }));
+      summaryY += count * 10 + 1.5;
+    }
+    const allRecipientLines = [snapshot.customer.name, ...snapshot.customer.address].flatMap(value => wrap(value, width * .46, 10));
+    // The full address is repeated in the billing column, whose continuation
+    // layout supports arbitrary address length. Keep the window address short.
+    const recipientLines = allRecipientLines.length > 8 ? [...allRecipientLines.slice(0, 7), '...'] : allRecipientLines;
+    const recipientY = Math.max(y + 20, summaryY - recipientLines.length * 12);
+    recipientLines.forEach((line, index) => draw(line, left, recipientY + index * 12, width * .46, 9.3));
+    y = Math.max(summaryY, recipientY + recipientLines.length * 12) + 17;
+    const partyLines = (person, extra = []) => person ? [person.name, ...person.address, ...(person.email ? [person.email] : []), ...(person.vatNumber ? [`${r.vatId}: ${person.vatNumber}`] : []), ...extra] : [r.missingShipping];
+    const columnWidth = (width - 36) / 3;
+    const blocks = [[r.billing, partyLines(snapshot.customer)], [r.shipping, partyLines(snapshot.shippingAddress)], [r.seller, partyLines(snapshot.seller, data.sellerExtra)]].map(([heading, values]) => ({ heading, lines: values.flatMap(value => wrap(value, columnWidth, 8.2)) }));
+    let offset = 0;
+    const blockLength = Math.max(...blocks.map(block => block.lines.length));
+    while (offset < blockLength) {
+      ensure(50); rule(y); y += 9;
+      blocks.forEach((block, index) => draw(block.heading, left + index * (columnWidth + 18), y, columnWidth, 8.5)); y += 19;
+      const count = Math.min(blockLength - offset, Math.floor((bottom - y - 12) / 10));
+      for (let row = 0; row < count; row++) blocks.forEach((block, index) => { if (block.lines[offset + row] !== undefined) draw(block.lines[offset + row], left + index * (columnWidth + 18), y + row * 10, columnWidth, 8.2); });
+      offset += count; y += count * 10;
+      if (offset < blockLength) newPage();
+    }
+    y += 16; ensure(64); rule(y); y += 8; draw(r.order, left, y, width, 8.8); y += 16;
+    for (const [key, value] of [[r.orderDate, snapshot.orderDate || '-'], [r.orderReference, snapshot.orderReference || '-']]) {
+      const keys = wrap(key, 132, 8.2), values = wrap(value, width - 146, 8.2), count = Math.max(keys.length, values.length);
+      ensure(count * 11 + 3); keys.forEach((line, i) => draw(line, left, y + i * 11, 132, 8.2)); values.forEach((line, i) => draw(line, left + 146, y + i * 11, width - 146, 8.2)); y += count * 11 + 3;
+    }
+    y += 11;
+    const columns = [184, 38, 78, 54, 78, width - 432];
+    const starts = columns.map((_, index) => left + columns.slice(0, index).reduce((a, b) => a + b, 0));
+    const tableHeader = continued => {
+      ensure(50); rule(y); y += 8; draw(`${r.details}${continued ? ` (${r.continued})` : ''}`, left, y, width, 8.8); y += 16;
+      const headings = [t.description, r.quantity, r.unitNet, r.taxRate, r.taxAmount, r.lineGross];
+      const lines = headings.map((value, i) => wrap(value, columns[i] - 10, 7.3)); const height = Math.max(...lines.map(value => value.length)) * 9 + 9;
+      lines.forEach((values, i) => values.forEach((line, j) => draw(line, starts[i] + 5, y + j * 9, columns[i] - 10, 7.3, { align: i ? 'right' : 'left' })));
+      y += height; rule(y, '#cccccc'); y += 7;
+    };
+    tableHeader(false);
+    for (const row of data.rows) {
+      const description = [...wrap(row.description, columns[0] - 10, 8.3).map(value => ({ value, size: 8.3, color: '#111111' })), ...(row.sku ? wrap(`SKU: ${row.sku}`, columns[0] - 10, 7.2).map(value => ({ value, size: 7.2, color: '#555555' })) : []), ...(row.discount ? wrap(row.discount, columns[0] - 10, 7.2).map(value => ({ value, size: 7.2, color: '#555555' })) : [])];
+      const cells = [[], ...[row.quantity, row.netUnit, row.rate, row.tax, row.gross].map((value, i) => wrap(value, columns[i + 1] - 10, 8.2))];
+      const wholeRowHeight = Math.max(description.length, ...cells.map(cell => cell.length)) * 11 + 10;
+      if (wholeRowHeight <= 300 && y + wholeRowHeight > bottom) { newPage(); tableHeader(true); }
+      let offset = 0, first = true;
+      while (offset < description.length) {
+        const minLines = first ? Math.max(...cells.map(cell => cell.length), 1) : 1;
+        if (y + minLines * 11 + 13 > bottom) { newPage(); tableHeader(true); }
+        const count = Math.min(description.length - offset, Math.floor((bottom - y - 13) / 11));
+        for (let i = 0; i < count; i++) { const line = description[offset + i]; draw(line.value, starts[0] + 5, y + i * 11, columns[0] - 10, line.size, { color: line.color }); }
+        if (first) cells.forEach((values, i) => { if (i) values.forEach((line, j) => draw(line, starts[i] + 5, y + j * 11, columns[i] - 10, 8.2, { align: 'right' })); });
+        const height = Math.max(count, first ? minLines : 0) * 11 + 10;
+        y += height; rule(y - 5, '#dddddd'); offset += count; first = false;
+        if (offset < description.length) { newPage(); tableHeader(true); }
+      }
+    }
+    y += 8;
+    // Keep totals intact and put the VAT breakdown alongside them. Allocated
+    // discounts are informational here; they must never be applied twice.
+    const totalsX = left + width * .45, totalsLabelWidth = width * .55 - 108;
+    const totalBlockHeight = data.totalRows.reduce((height, [key, amount, currency, informational], index) => {
+      const grand = index === data.totalRows.length - 1, size = grand ? 11 : informational ? 7.3 : 8.4;
+      return height + Math.max(wrap(key, totalsLabelWidth, size).length, wrap(money(amount, snapshot, currency), 98, size).length) * 11 + (grand ? 26 : 4);
+    }, 0);
+    if (totalBlockHeight < bottom - 82) ensure(totalBlockHeight);
+    const financialTop = y, financialPage = doc.bufferedPageRange().count;
+    for (let index = 0; index < data.totalRows.length; index++) {
+      const [key, amount, currency, informational] = data.totalRows[index]; const grand = index === data.totalRows.length - 1;
+      const size = grand ? 11 : informational ? 7.3 : 8.4;
+      const lines = wrap(key, totalsLabelWidth, size); const values = wrap(money(amount, snapshot, currency), 98, size);
+      const height = Math.max(lines.length, values.length) * 11 + (grand ? 15 : 4); ensure(height + 4);
+      if (grand) { doc.save().strokeColor('#111111').lineWidth(.5).moveTo(totalsX, y).lineTo(left + width, y).stroke().restore(); y += 7; }
+      lines.forEach((line, i) => draw(line, totalsX, y + i * 11, totalsLabelWidth, size, { color: informational ? '#555555' : '#111111' })); values.forEach((line, i) => draw(line, left + width - 98, y + i * 11, 98, size, { align: 'right', color: informational ? '#555555' : '#111111' })); y += height;
+    }
+    const totalsBottom = y;
+    y = financialTop; draw(r.breakdown, left, y, width * .41, 8.3); y += 18;
+    const taxX = left, taxWidth = width * .41, taxWidths = [taxWidth * .4, taxWidth * .3, taxWidth * .3];
+    const taxHeader = () => { const headers = [r.taxRate, t.net, r.taxAmount].map((value, index) => wrap(value, taxWidths[index] - 8, 7)); const height = Math.max(...headers.map(value => value.length)) * 9 + 6; headers.forEach((values, index) => values.forEach((line, i) => draw(line, taxX + taxWidths.slice(0, index).reduce((a, b) => a + b, 0) + 4, y + i * 9, taxWidths[index] - 8, 7, { align: index ? 'right' : 'left' }))); y += height; };
+    taxHeader();
+    for (const row of data.taxes) {
+      const cells = [row.kind === 'shipping' ? `${r.shippingLine} / -` : row.label, row.netMinor == null ? '-' : money(row.netMinor, snapshot), money(row.taxMinor, snapshot)].map((value, index) => wrap(value, taxWidths[index] - 8, 7.3));
+      const height = Math.max(...cells.map(value => value.length)) * 10 + 5;
+      if (y + height > bottom) { newPage(); draw(r.breakdown, taxX, y, taxWidth, 8.3); y += 18; taxHeader(); }
+      cells.forEach((values, index) => values.forEach((line, i) => draw(line, taxX + taxWidths.slice(0, index).reduce((a, b) => a + b, 0) + 4, y + i * 10, taxWidths[index] - 8, 7.3, { align: index ? 'right' : 'left' }))); y += height;
+    }
+    if (doc.bufferedPageRange().count === financialPage) y = Math.max(y, totalsBottom);
+    if (data.rounded) { y += 10; flowText(r.rounded, { size: 7.2, lineHeight: 10, color: '#555555' }); }
+    if (snapshot.note) { y += 8; flowText(snapshot.note, { size: 8.1, lineHeight: 11 }); }
+    if (data.payment.length || data.bank.length) {
+      const paymentWidth = (width - 25) / 2;
+      const paymentColumns = [data.payment.flatMap(([key, value]) => [...wrap(`${key}: ${value}`, paymentWidth, 7.6), '']), [...(data.bank.length ? [r.bankDetails] : []), ...data.bank.flatMap(([key, value]) => wrap(`${key}: ${value}`, paymentWidth, 7.6))]];
+      const count = Math.max(...paymentColumns.map(column => column.length));
+      y += 9; if (count * 10.5 + 20 < bottom - 82) ensure(count * 10.5 + 20); ensure(42); rule(y, '#cccccc'); y += 10;
+      for (let row = 0; row < count; row++) {
+        ensure(10.5); paymentColumns.forEach((column, index) => { if (column[row] !== undefined) draw(column[row], left + index * (paymentWidth + 25), y, paymentWidth, 7.6); }); y += 10.5;
+      }
+    }
+    if (snapshot.footer) { y += 6; ensure(20); rule(y, '#cccccc'); y += 6; flowText(snapshot.footer, { size: 7.4, lineHeight: 10, color: '#555555' }); }
+    const pages = doc.bufferedPageRange();
+    for (let index = pages.start; index < pages.start + pages.count; index++) {
+      doc.switchToPage(index); rule(807, '#cccccc');
+      draw(`${r[snapshot.type]} ${snapshot.number}`, left, 816, width * .7, 7, { color: '#666666' }); draw(`${r.page} ${index + 1} / ${pages.count}`, left + width * .7, 816, width * .3, 7, { align: 'right', color: '#666666' });
+    }
+    doc.end();
+  } catch (error) { doc.destroy(error); }
+  return complete;
+}
+
 export function renderDocumentHtml(snapshot) {
   const t = labels(snapshot);
   const template = validateDocumentTemplate(snapshot.template ?? {});
+  if (template.style === 'reference') return renderReferenceDocumentHtml(snapshot, template);
   const compact = template.style === 'compact';
   const row = (label, amount, currency) => `<div class="amount"><span>${escape(label)}</span><strong>${escape(money(amount, snapshot, currency))}</strong></div>`;
   return `<!doctype html><html lang="${escape(snapshot.language)}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>${escape(t[snapshot.type])} ${escape(snapshot.number)}</title><style>body{font:${compact ? '12px/1.4' : '14px/1.5'} Arial,sans-serif;color:#19372c;max-width:850px;margin:${compact ? '24px' : '40px'} auto;padding:${compact ? '16px' : '24px'}}h1{font-size:${compact ? '24px' : '28px'};letter-spacing:2px;color:${template.accentColor};border-bottom:3px solid ${template.accentColor};padding-bottom:${compact ? '10px' : '18px'}}.parties{display:grid;grid-template-columns:1fr 1fr;gap:30px;margin:${compact ? '18px' : '30px'} 0}small{color:#617769}table{width:100%;border-collapse:collapse;margin-top:24px}th,td{padding:${compact ? '7px 6px' : '12px 8px'};border-bottom:1px solid #dfe7e1;text-align:left}th{background:#f0f5f1}td:last-child,th:last-child{text-align:right}.totals{max-width:360px;margin:24px 0 24px auto}.amount{display:flex;justify-content:space-between;gap:16px;padding:5px 0}.amount:last-child{border-top:2px solid ${template.accentColor};margin-top:8px;padding-top:12px}footer{border-top:1px solid #dfe7e1;margin-top:36px;padding-top:18px;color:#617769;font-size:12px}.note{white-space:pre-wrap}@media print{body{margin:0;max-width:none}tr{break-inside:avoid}}@media(max-width:580px){body{padding:12px}.parties{grid-template-columns:1fr}table{font-size:12px}th,td{padding:8px 3px}}</style></head><body data-template-style="${template.style}"><h1>${escape(t[snapshot.type])}</h1><div><strong>${escape(t.number)}:</strong> ${escape(snapshot.number)}</div><div>${escape(t.issued)}: ${escape(snapshot.issuedAt)}</div>${snapshot.supplyDate ? `<div>${escape(t.supply)}: ${escape(snapshot.supplyDate)}</div>` : ''}<div>${escape(t.reference)}: ${escape(snapshot.orderReference)}</div>${snapshot.originalInvoiceNumber ? `<div>${escape(t.original)}: ${escape(snapshot.originalInvoiceNumber)}</div>` : ''}${snapshot.validUntil ? `<div>${escape(t.valid)}: ${escape(snapshot.validUntil)}</div>` : ''}<section class="parties"><div><small>${escape(t.from)}</small><br>${partyHtml(snapshot.seller)}</div><div><small>${escape(t.bill)}</small><br>${partyHtml(snapshot.customer)}</div></section><table><thead><tr><th>${escape(t.description)}</th><th>${escape(t.quantity)}</th><th>${escape(t.vat)}</th><th>${escape(t.net)}</th></tr></thead><tbody>${snapshot.lines.map(line => `<tr><td>${escape(line.title)}${template.showSku && line.sku ? `<br><small>${escape(line.sku)}</small>` : ''}</td><td>${line.quantity}</td><td>${escape(rateLabel(line))}</td><td>${escape(money(line.netMinor, snapshot))}</td></tr>`).join('')}</tbody></table><section class="totals">${row(t.subtotal, snapshot.totals.subtotalMinor)}${row(t.shipping, snapshot.totals.shippingNetMinor)}${row(t.vat, snapshot.totals.taxMinor)}${snapshot.totals.otherChargesMinor ? row('Other charges', snapshot.totals.otherChargesMinor) : ''}${snapshot.vatInGbpMinor != null ? row(t.taxGbp, snapshot.vatInGbpMinor, 'GBP') : ''}${row(t.total, snapshot.totals.totalMinor)}</section>${snapshot.note ? `<p class="note">${escape(snapshot.note)}</p>` : ''}${snapshot.footer ? `<footer class="note">${escape(snapshot.footer)}</footer>` : ''}</body></html>`;
@@ -385,6 +633,7 @@ export function renderDocumentHtml(snapshot) {
 /** Generate a real PDF Buffer. Optional font Buffer/path supports additional scripts. */
 export async function renderDocumentPdf(snapshot, { font } = {}) {
   const template = validateDocumentTemplate(snapshot.template ?? {});
+  if (template.style === 'reference') return renderReferenceDocumentPdf(snapshot, { font, template });
   if (!font) {
     const corpus = [snapshot.number, snapshot.orderReference, snapshot.originalInvoiceNumber, snapshot.seller.name, ...snapshot.seller.address, snapshot.customer.name, ...snapshot.customer.address, ...snapshot.lines.flatMap(line => [line.title, ...(template.showSku ? [line.sku] : [])]), snapshot.note, snapshot.footer].filter(Boolean).join('');
     if (/[^\u0000-\u00ff\u0152\u0153\u0160\u0161\u0178\u017d\u017e\u0192\u02c6\u02dc\u2013\u2014\u2018\u2019\u201a\u201c\u201d\u201e\u2020\u2021\u2022\u2026\u2030\u2039\u203a\u20ac\u2122]/u.test(corpus)) {

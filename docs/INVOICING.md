@@ -33,6 +33,41 @@ backdates a newly issued invoice.
 It requires a complete seller and does not backfill the imported order list.
 Invoice creation and message delivery have separate settings.
 
+## PDF template, shared fields and numbering
+
+Settings → Invoice templates contains the PDF layout, seller identity and shared
+printed fields. The Reference PDF layout follows the supplied black-and-white
+sample: brand and invoice summary, separate billing/shipping/seller columns,
+order information, item and shipping rows, totals and VAT breakdown. Classic
+and Compact remain available for compatibility. Allocated discounts are shown
+as already included and are not subtracted a second time.
+
+Shared settings include brand/logo, company and tax references, phone, website,
+payment terms/instructions and optional receiving bank details. Logos are
+inline PNG/JPEG, limited to 256 KiB and four million pixels. Remote image URLs
+and SVG are not accepted. Each issued document freezes these details, so later
+edits do not change existing documents. Shipping addresses and payment status
+come from the actual order; a manual invoice is not assumed paid.
+
+The separate Numbering settings form supports an invoice, credit-note and quote
+series, with prefix, year, separator, digit padding, starting number and annual
+reset. For example, `RF`, year enabled, four digits and starting number `7`
+formats as `RF-2026-0007`. This is an example, not an automatic production reset.
+Annual reset requires the year in the formatted number and starts each year
+from the configured starting number. Continuous numbering preserves its counter
+across years.
+
+Reading or saving numbering settings never allocates a number. Issuance and
+configuration changes share a per-store lock. Used numbers remain permanently
+reserved, even if a document is removed later. Existing snapshots and sequence
+rows are not rewritten by the migration. Previously used numbers from an
+external system must be accounted for by choosing a suitable starting number.
+
+`GET /api/stores/:id/documents/numbering` returns the saved configuration,
+revision and next-number previews. `PUT` requires both `{settings, revision}`.
+The generic app-state endpoint cannot modify numbering. A stale revision,
+reused numbering range or colliding document format is rejected.
+
 ## Create manually
 
 **Manual invoice** creates an invoice in the `INV` series, separately from

@@ -40,6 +40,14 @@ test('rounded presentment unit prices preserve original exact line totals in inv
   value.presentmentCurrencyCode='EUR';assert.throws(()=>orderFromGraphql(value),{code:'ORDER_DATA_INCOMPLETE'});
 });
 
+test('invoice shipping address is separate from billing and remains absent for digital orders',()=>{
+  const value=source(); assert.equal(orderFromGraphql(value).shippingAddress,null);
+  value.shippingAddress={name:'Different recipient',address1:'Delivery street',zip:'10115',city:'Berlin',country:'Germany',countryCodeV2:'DE'};
+  const order=orderFromGraphql(value); assert.equal(order.customer.name,'Emma Example');assert.equal(order.shippingAddress.name,'Different recipient');assert.match(order.shippingAddress.address.join(' '),/Delivery street/);
+  assert.equal(orderSummaryFromGraphql(value).shippingAddress,undefined);
+  value.shippingAddress.address1='Changed';assert.match(order.shippingAddress.address.join(' '),/Delivery street/);
+});
+
 test('unpaid/cancelled/refunded/edited/test or incomplete and unreconciled GraphQL orders fail before issuance',()=>{
   for(const mutate of [v=>v.displayFinancialStatus='AUTHORIZED',v=>v.cancelledAt='2026-11-25T00:00:00Z',v=>v.refunds=[{id:'r'}],v=>v.edited=true,v=>v.test=true,v=>v.estimatedTaxes=true,v=>v.totalOutstandingSet=money('1.00'),v=>delete v.cancelledAt,v=>v.lineItems.pageInfo.hasNextPage=true,v=>delete v.lineItems.nodes[0].taxLines,v=>v.lineItems.nodes[0].currentQuantity=1,v=>v.shippingLines.nodes[0].discountedPriceSet=money('4.00'),v=>v.currentTotalTaxSet=money('36.00'),v=>v.currentTotalDiscountsSet=money('24.00'),v=>v.currentTotalAdditionalFeesSet=money('1.00'),v=>v.currentTotalPriceSet=money('223.00'),v=>v.billingAddress={name:'Emma Example'},v=>delete v.billingAddress.countryCodeV2]){
     const value=source();mutate(value);assert.throws(()=>orderFromGraphql(value),error=>error.code==='ORDER_DATA_INCOMPLETE'&&error.status===422);
