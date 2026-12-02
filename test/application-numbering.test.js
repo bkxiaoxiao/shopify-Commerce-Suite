@@ -90,5 +90,34 @@ test('numbering HTTP settings preserve tenant boundaries and allocate only on de
       const created=await(await request('/api/stores/de/invoices/manual',{method:'POST',body:manualInput,headers:{'Idempotency-Key':'numbering-fixture-invoice-2'}})).json();assert.equal(created.document.snapshot.number,'NEW0008');
       assert.deepEqual(await businessCounts(),{documents:2,document_sequences:1,document_number_reservations:2,jobs:0});
     });
+    await t.test('settings-only reads return the exact stored value and revision without reading customer records or other keys',async()=>{
+      await store.upsert('orders','de','private-order-fixture',{customer:{name:'Do not export fixture',email:'private-customer@example.invalid'}});
+      await store.set('de','unrelated-private-settings',{privateToken:'fixture-only-must-not-be-returned'});
+      const expected=await store.get('de','commerce-documents-de'),before=await businessCounts();
+      const originalQuery=store.pool.query,originalState=store.state,queries=[];
+      store.state=async()=>{throw new Error('Settings-only reads must not load all app state');};
+      store.pool.query=async(sql,params)=>{
+        queries.push({sql,params});
+        assert.match(sql,/^SELECT value,revision FROM app_state WHERE shop_id=\$1 AND key=\$2$/);
+        assert.ok(params[1]===`commerce-documents-${params[0]}`,'The settings endpoint must query one tenant-specific state key');
+        return originalQuery.call(store.pool,sql,params);
+      };
+      try{
+        assert.equal((await request('/api/stores/de/documents/settings',{authenticated:false})).status,401);
+        assert.equal((await request('/api/stores/de/documents/settings',{headers:{Cookie:'cs_session=invalid'}})).status,401);
+        assert.equal((await request('/api/stores/other/documents/settings')).status,403);
+        assert.equal(queries.length,0,'Rejected requests must not read the settings key');
+        const response=await request('/api/stores/de/documents/settings?store=other');assert.equal(response.status,200);assert.match(response.headers.get('cache-control'),/no-store/);
+        const result=await response.json();assert.deepEqual(Object.keys(result).sort(),['revision','value']);assert.equal(result.revision,1);assert.deepEqual(result.value,expected);
+        assert.equal(result.value.settings.invoiceDetails.logoDataUrl===logo,true,'Settings must retain the stored logo for read-modify-write');
+        assert.equal(result.value.settings.template.accentColor,undefined,'Reading must not normalize or replace the stored settings');
+        assert.equal(JSON.stringify(result).includes('private-customer@example.invalid'),false);assert.equal(JSON.stringify(result).includes('fixture-only-must-not-be-returned'),false);
+        assert.equal(queries.length,1);assert.deepEqual(queries[0].params,['de','commerce-documents-de']);
+        const adminCookie=`cs_session=${signToken({role:'admin'},config.authSecret)}`;
+        const missing=await request('/api/stores/other/documents/settings',{headers:{Cookie:adminCookie}});assert.equal(missing.status,200);assert.deepEqual(await missing.json(),{value:{settings:{}},revision:0});
+        assert.equal(queries.length,2);assert.deepEqual(queries[1].params,['other','commerce-documents-other']);
+      }finally{store.pool.query=originalQuery;store.state=originalState;}
+      assert.deepEqual(await businessCounts(),before);assert.equal(await store.get('other','commerce-documents-other'),null);
+    });
   }finally{server.closeAllConnections();await new Promise(resolve=>server.close(resolve));await store.close();}
 });

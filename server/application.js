@@ -211,6 +211,10 @@ export function createApplication({config,store,shopify,runJobs}={}){
         const route=path.match(/^\/api\/stores\/([a-z0-9-]+)\/(.*)$/);
         if(!route)fail(404,'接口不存在');
         const [,id,action]=route,s=authorizeStore(user,id,config);
+        if(req.method==='GET'&&action==='documents/settings'){
+          const row=(await store.pool.query('SELECT value,revision FROM app_state WHERE shop_id=$1 AND key=$2',[id,`commerce-documents-${id}`])).rows[0];
+          return json(res,200,row?{value:row.value,revision:row.revision}:{value:{settings:{}},revision:0});
+        }
         if(req.method==='GET'&&action==='documents/numbering')return json(res,200,await store.documentNumberingStatus(id));
         if(req.method==='PUT'&&action==='documents/numbering'){
           const input=await jsonBody(req,16384);

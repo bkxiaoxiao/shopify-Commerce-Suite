@@ -200,6 +200,7 @@ const deliveryErrors = {
   'Invalid document numbering fields.':'单据编号字段无效。',
   'Invalid numbering revision.':'编号设置版本无效，请重新加载。',
   'Numbering prefix must contain 1 to 24 letters, numbers, underscores or hyphens.':'编号前缀需为 1 至 24 位字母、数字、下划线或短横线，且以字母或数字开头。',
+  'This prefix is reserved for previews or quotations.':'此前缀保留给预览或报价，请使用其他编号前缀。',
   'Numbering year options must be boolean.':'编号年份选项必须为开启或关闭。',
   'Numbering padding must be between 1 and 12.':'编号数字位数必须为 1 至 12。',
   'Starting number must be between 1 and 2147483647.':'起始编号必须为 1 至 2147483647。',

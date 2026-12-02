@@ -15,6 +15,7 @@ export function validateNumberingSettings(input={}){
     if(!object(source)||Object.keys(source).some(key=>!properties.has(key)))fail(400,'Invalid document numbering fields.');
     const value={prefix:prefixes[type],includeYear:true,padding:6,startNumber:1,resetYearly:true,separator:'-',...source};
     if(typeof value.prefix!=='string'||!/^[A-Za-z0-9][A-Za-z0-9_-]{0,23}$/.test(value.prefix))fail(400,'Numbering prefix must contain 1 to 24 letters, numbers, underscores or hyphens.');
+    if(/^PREVIEW(?:-|$)/i.test(value.prefix)||(type==='invoice'&&/^(?:QUO|QUOTE)(?:-|$)/i.test(value.prefix)))fail(400,'This prefix is reserved for previews or quotations.');
     if(typeof value.includeYear!=='boolean'||typeof value.resetYearly!=='boolean')fail(400,'Numbering year options must be boolean.');
     if(value.resetYearly&&!value.includeYear)fail(400,'Yearly numbering reset requires the year in the number.');
     if(!Number.isInteger(value.padding)||value.padding<1||value.padding>12)fail(400,'Numbering padding must be between 1 and 12.');

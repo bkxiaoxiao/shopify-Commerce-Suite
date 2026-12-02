@@ -13,6 +13,9 @@ test('numbering validation keeps legacy defaults and rejects unsafe or ambiguous
   assert.equal(formatDocumentNumber('invoice',settings.invoice,1,new Date('2026-12-31T23:00:00Z')),'INV-2026-000001');
   assert.equal(formatDocumentNumber('invoice',rf().invoice,7),'RF0007');
   for(const value of [null,[],{other:{}},{invoice:null},{invoice:[]},{invoice:{unknown:true}},{invoice:{prefix:'<script>'}},{invoice:{prefix:'A\nB'}},{invoice:{padding:0}},{invoice:{padding:1.5}},{invoice:{startNumber:0}},{invoice:{startNumber:MAX_DOCUMENT_COUNTER+1}},{invoice:{includeYear:'true'}},{invoice:{includeYear:false,resetYearly:true}},{invoice:{separator:'/'}}])assert.throws(()=>validateNumberingSettings(value),error=>error.status===400);
+  for(const prefix of ['QUO','quote','QUO-order','PREVIEW','preview-demo'])assert.throws(()=>validateNumberingSettings({invoice:{prefix}}),error=>error.status===400);
+  for(const type of ['credit','quote'])assert.throws(()=>validateNumberingSettings({[type]:{prefix:'PREVIEW'}}),error=>error.status===400);
+  assert.equal(validateNumberingSettings({invoice:{prefix:'QUOTA'},quote:{prefix:'QUOTE'}}).quote.prefix,'QUOTE');
 });
 
 test('preview and saving a starting number never create invoices or consume sequence values',async t=>{
