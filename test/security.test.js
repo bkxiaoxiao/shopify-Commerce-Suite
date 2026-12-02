@@ -51,8 +51,9 @@ test('production refuses missing security, database, URL and actual-store config
   assert.throws(() => loadConfig(productionEnv({ AUTH_SECRET: 'too-short' })), /AUTH_SECRET/);
   assert.throws(() => loadConfig(productionEnv({ ENCRYPTION_KEY: randomBytes(31).toString('base64') })), /ENCRYPTION_KEY/);
   assert.throws(() => loadConfig(productionEnv({ ADMIN_PASSWORD: 'too-short' })), /ADMIN_PASSWORD/);
-  assert.throws(() => loadConfig(productionEnv({ SHOPIFY_ADMIN_USER_IDS: '', ADMIN_PASSWORD: '' })));
-  assert.throws(() => loadConfig(productionEnv({ ADMIN_PASSWORD: '', SHOPIFY_ADMIN_USER_IDS: '' })), /administrator login/);
+  assert.doesNotThrow(() => loadConfig(productionEnv({ SHOPIFY_ADMIN_USER_IDS: '', ADMIN_PASSWORD: '' })));
+  assert.throws(() => loadConfig(productionEnv({ SHOPIFY_API_KEY: '', SHOPIFY_API_SECRET: '', ADMIN_PASSWORD: '' })), /Shopify app credentials/);
+  assert.doesNotThrow(() => loadConfig(productionEnv({ SHOPIFY_API_KEY: '', SHOPIFY_API_SECRET: '', ADMIN_PASSWORD: 'fixture-preview-password' })));
 });
 
 test('production rejects malformed key encoding, non-PostgreSQL persistence and non-origin URLs', () => {
@@ -120,6 +121,7 @@ test('Shopify session JWT verifies expected audience, signature, issuer, algorit
     jwt({}, { header: { alg: 'none' } }),
     jwt({}, { header: { alg: 'RS256' } }),
     jwt({ exp: Math.floor(Date.now() / 1000) - 1 }),
+    jwt({ exp: Math.floor(Date.now() / 1000) }),
     jwt({ nbf: Math.floor(Date.now() / 1000) + 3600 }),
     jwt({ exp: 'not-a-timestamp' }),
     'not-a-jwt',
@@ -127,7 +129,7 @@ test('Shopify session JWT verifies expected audience, signature, issuer, algorit
   for (const token of invalid) assert.throws(() => verifyShopifyJwt(token, config), status(401));
 });
 
-test('Shopify destination must be an allowlisted HTTPS origin and staff must be explicitly authorized', () => {
+test('Shopify destination stays allowlisted while Shopify-authenticated app staff need no extra ID list', () => {
   const config = loadConfig(productionEnv());
   const destinations = [
     'https://untrusted.myshopify.com', `http://${uk}`, `https://${uk}/path`,
@@ -136,11 +138,27 @@ test('Shopify destination must be an allowlisted HTTPS origin and staff must be 
   for (const dest of destinations) {
     assert.throws(() => verifyShopifyJwt(jwt({ dest, iss: `${new URL(dest).origin}/admin` }), config), status(401));
   }
-  assert.throws(() => verifyShopifyJwt(jwt({ sub: '777' }), config), status(403));
-  assert.throws(() => verifyShopifyJwt(jwt(), loadConfig(productionEnv({ SHOPIFY_ADMIN_USER_IDS: '', ADMIN_PASSWORD: 'fixture-preview-password' }))), status(403));
+  assert.equal(verifyShopifyJwt(jwt({ sub: '777' }), config).userId, '777');
+  assert.equal(verifyShopifyJwt(jwt({ sub: '777' }), loadConfig(productionEnv({ SHOPIFY_ADMIN_USER_IDS: '', ADMIN_PASSWORD: '' }))).userId, '777');
+  assert.equal(verifyShopifyJwt(jwt({ sub: '777' }), loadConfig(productionEnv({ SHOPIFY_ADMIN_USER_IDS: 'retired-value-is-ignored' }))).userId, '777');
   assert.throws(() => authorizeStore({ shop: uk }, 'eu', config), status(403));
   assert.throws(() => authorizeStore({ role: 'admin' }, 'missing', config), status(403));
   assert.equal(authorizeStore({ shop: uk }, 'uk', config).domain, uk);
+});
+
+
+test('Shopify staff identity and decoded JWT shapes are required without trusting query-style identifiers', () => {
+  const config=loadConfig(productionEnv());
+  for(const sub of [undefined,null,'','0','-1','42x','employee',42,{},[]])assert.throws(()=>verifyShopifyJwt(jwt({sub}),config),status(401));
+  for(const [header,payload] of [[null,{}],[[],{}],[{},null],[{},[]]]){
+    const parts=[header,payload].map(value=>Buffer.from(JSON.stringify(value)).toString('base64url'));
+    const signed=parts.join('.'),token=`${signed}.${createHmac('sha256',API_SECRET).update(signed).digest('base64url')}`;
+    assert.throws(()=>verifyShopifyJwt(token,config),status(401));
+  }
+  const mapped={[uk]:{apiKey:'uk-client',apiSecret:API_SECRET}};
+  assert.throws(()=>loadConfig(productionEnv({SHOPIFY_API_KEY:'',SHOPIFY_API_SECRET:'',SHOPIFY_SHOP_CREDENTIALS:JSON.stringify(mapped),ADMIN_PASSWORD:''})),/every store/);
+  mapped[eu]={apiKey:'eu-client',apiSecret:OTHER_API_SECRET};
+  assert.doesNotThrow(()=>loadConfig(productionEnv({SHOPIFY_API_KEY:'',SHOPIFY_API_SECRET:'',SHOPIFY_SHOP_CREDENTIALS:JSON.stringify(mapped),ADMIN_PASSWORD:''})));
 });
 
 test('each Shopify app identity verifies only its matching store credentials', () => {

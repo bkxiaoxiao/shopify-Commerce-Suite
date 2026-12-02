@@ -142,14 +142,20 @@ test('HTTP application enforces authentication, tenant boundaries and actual per
     assert.equal(body.stores.length, 2);
   });
 
-  await t.test('Shopify JWT is restricted to its own store and approved staff', async () => {
+  await t.test('Shopify app-enabled staff can use their own store without an extra application ID list', async () => {
     const headers = { Authorization: `Bearer ${jwt()}` };
     const own = await request('/api/bootstrap?store=uk', { headers, authenticated: false });
     assert.equal(own.status, 200);
     assert.deepEqual((await own.json()).stores.map((entry) => entry.id), ['uk']);
     assert.equal((await request('/api/bootstrap?store=eu', { headers, authenticated: false })).status, 403);
     assert.equal((await request('/api/state/eu/shipping-rules-eu', { method: 'PUT', headers, authenticated: false, body: { value: [], revision: 0 } })).status, 403);
-    assert.equal((await request('/api/bootstrap?store=uk', { headers: { Authorization: `Bearer ${jwt(stores[0].domain, 'unapproved-user')}` }, authenticated: false })).status, 403);
+    const newStaff={Authorization:`Bearer ${jwt(stores[0].domain,'777')}`};
+    assert.equal((await request('/api/stores/uk/documents/settings',{headers:newStaff,authenticated:false})).status,200);
+    assert.equal((await request('/api/stores/uk/documents/numbering',{headers:newStaff,authenticated:false})).status,200);
+    assert.equal((await request('/api/stores/eu/documents/settings',{headers:newStaff,authenticated:false})).status,403);
+    assert.equal((await request('/api/stores/eu/documents/numbering',{headers:newStaff,authenticated:false})).status,403);
+    assert.equal((await request('/api/bootstrap?store=uk', { headers: { Authorization: `Bearer ${jwt(stores[0].domain, 'unapproved-user')}` }, authenticated: false })).status, 401);
+    assert.equal((await request(`/api/stores/uk/documents/settings?shop=${stores[0].domain}`,{authenticated:false})).status,401);
   });
 
   await t.test('client credentials connect stays authenticated and tenant-scoped without exposing credentials or OAuth handoff', async () => {

@@ -82,12 +82,8 @@ for (const store of stores) {
   ids.add(store.id); domains.add(store.domain);
 }
 if ([...allowed].some(domain => !domains.has(domain))) stop('each allowed shop must have a STORES_JSON entry');
-if (process.env.SHOPIFY_ADMIN_USER_IDS && !/^\d+(,\d+)*$/.test(process.env.SHOPIFY_ADMIN_USER_IDS)) {
-  stop('SHOPIFY_ADMIN_USER_IDS must contain comma-separated numeric staff IDs');
-}
-if (!process.env.SHOPIFY_ADMIN_USER_IDS && !process.env.ADMIN_PASSWORD_SECRET) {
-  stop('configure SHOPIFY_ADMIN_USER_IDS or ADMIN_PASSWORD_SECRET; otherwise no administrator can log in');
-}
+// Shopify app credentials are required above. Staff authorization is managed
+// by Shopify app access, with no additional application staff-ID list.
 VALIDATE_STORES
 
 MIN_INSTANCES="${MIN_INSTANCES:-0}"
@@ -135,7 +131,7 @@ env_bindings=("NODE_ENV=production" "APP_MODE=production" "APP_URL=${APP_URL%/}"
   "SHOPIFY_AUTH_MODE=${SHOPIFY_AUTH_MODE:-oauth}" \
   "STORES_JSON=$STORES_JSON" "SHOPIFY_SHOPS_ALLOWLIST=$SHOPIFY_SHOPS_ALLOWLIST" \
   "DB_AUTO_MIGRATE=${DB_AUTO_MIGRATE:-true}")
-for var in SHOPIFY_API_KEY SHOPIFY_ADMIN_USER_IDS MAIL_FROM GCS_BUCKET SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE; do
+for var in SHOPIFY_API_KEY MAIL_FROM GCS_BUCKET SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE; do
   if [[ -n "${!var:-}" ]]; then
     [[ "${!var}" != *'|'* && "${!var}" != *$'\n'* ]] || fail "$var contains an unsupported newline or | delimiter"
     env_bindings+=("$var=${!var}")

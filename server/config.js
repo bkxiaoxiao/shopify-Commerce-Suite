@@ -18,9 +18,8 @@ export function loadConfig(env=process.env) {
   if(production)requireValue('DATABASE_URL');
   if(env.DATABASE_URL&&!/^postgres(?:ql)?:\/\//.test(env.DATABASE_URL))throw new Error('DATABASE_URL must use postgres:// or postgresql://');
   if(env.ADMIN_PASSWORD&&env.ADMIN_PASSWORD.length<16)throw new Error('ADMIN_PASSWORD must contain at least 16 characters');
-  const adminUserIds=new Set((env.SHOPIFY_ADMIN_USER_IDS||'').split(',').filter(Boolean));
-  if([...adminUserIds].some(id=>!/^\d+$/.test(id)))throw new Error('SHOPIFY_ADMIN_USER_IDS must contain comma-separated numeric staff IDs');
-  if(production&&!env.ADMIN_PASSWORD&&!adminUserIds.size)throw new Error('Configure ADMIN_PASSWORD or SHOPIFY_ADMIN_USER_IDS to enable an administrator login');
+  // Shopify controls which staff may launch this app. The retired staff-ID
+  // allowlist is intentionally ignored, including values left on old revisions.
   let stores=env.STORES_JSON?JSON.parse(env.STORES_JSON):(production?[]:[{id:'uk',name:'英国演示店',country:'GB',currency:'GBP',domain:null},{id:'eu',name:'欧洲演示店',country:'DE',currency:'EUR',domain:null}]);
   if(!Array.isArray(stores)||(!stores.length&&production))throw new Error('STORES_JSON must configure at least one store');
   const seen=new Set();
@@ -35,12 +34,13 @@ export function loadConfig(env=process.env) {
   const credentials=JSON.parse(env.SHOPIFY_SHOP_CREDENTIALS||'{}');
   const allowlist=new Set((env.SHOPIFY_SHOPS_ALLOWLIST||stores.map(s=>s.domain).filter(Boolean).join(',')).split(',').filter(Boolean));
   for(const s of stores)if(s.domain&&!allowlist.has(s.domain))throw new Error(`Store ${s.id} is outside SHOPIFY_SHOPS_ALLOWLIST`);
+  const credentialsFor=shop=>credentials[shop]||{apiKey:env.SHOPIFY_API_KEY,apiSecret:env.SHOPIFY_API_SECRET,storefrontToken:env.SHOPIFY_STOREFRONT_ACCESS_TOKEN};
+  if(production&&!env.ADMIN_PASSWORD&&stores.some(store=>{const credential=credentialsFor(store.domain);return typeof credential.apiKey!=='string'||!credential.apiKey.trim()||typeof credential.apiSecret!=='string'||!credential.apiSecret.trim();}))throw new Error('Configure Shopify app credentials for every store or ADMIN_PASSWORD to enable a login');
   for(const key of ['SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE','SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE'])if(env[key]&&!/^[a-z][a-z0-9-]{2,100}$/.test(env[key]))throw new Error(`${key} must be a published extension handle`);
   return {mode,production,shopifyAuthMode,port:Number(env.PORT||8080),host:'0.0.0.0',appUrl:parsed.origin,authSecret,encryptionKey,
     databaseUrl:env.DATABASE_URL,dbAutoMigrate:env.DB_AUTO_MIGRATE!=='false',adminPassword:env.ADMIN_PASSWORD,
     taskSecret:env.INTERNAL_TASK_SECRET,mailFrom:env.MAIL_FROM,resendApiKey:env.RESEND_API_KEY,stores,allowlist,
     flowRestockTriggerHandle:env.SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE,flowDocumentTriggerHandle:env.SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE,
     shopifyApiVersion:env.SHOPIFY_API_VERSION||'2026-10',shopifyScopes:env.SHOPIFY_SCOPES||'read_products,read_inventory,read_locations,read_orders,write_app_proxy,write_shipping,write_discounts',
-    adminUserIds,
-    credentialsFor(shop){return credentials[shop]||{apiKey:env.SHOPIFY_API_KEY,apiSecret:env.SHOPIFY_API_SECRET,storefrontToken:env.SHOPIFY_STOREFRONT_ACCESS_TOKEN};}};
+    credentialsFor};
 }
