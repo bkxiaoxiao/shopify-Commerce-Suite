@@ -1,3 +1,4 @@
+import {syncOrderHistoryBulk} from './order-history-bulk.js';
 import { createHash, createHmac } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { createInvoiceSnapshot, renderDocumentEmail, validateInvoiceSeller } from './domain/documents.js';
@@ -92,6 +93,7 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch, now
     await active(job.shop_id);
     if (job.payload.resource === 'orders') {
       if (job.payload.orderId) return { order: (await shopify.refreshOrder(job.shop_id, job.payload.orderId)).id };
+      if(job.payload.strategy==='bulk')return syncOrderHistoryBulk(shopify,job.shop_id,{...job.payload,jobId:job.id,leaseToken:job.lease_token});
       return shopify.syncOrders(job.shop_id, job.payload.cursor ?? null, { since: job.payload.since, until: job.payload.until, scope: job.payload.scope, beforeId: job.payload.beforeId, lastOrderId: job.payload.lastOrderId, connectionCount: job.payload.connectionCount, syncId: job.payload.syncId, jobId: job.id, leaseToken: job.lease_token });
     }
     if (job.payload.resource && job.payload.resource !== 'products') throw new Error('This sync resource is not implemented');
@@ -384,7 +386,7 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch, now
       const [job] = await store.claim(1,{orderHistoryOnly});
       if (!job) break;
       if(!orderHistoryOnly)generalClaims++;
-      if(job.kind==='sync'&&job.payload.resource==='orders'&&job.payload.scope==='all')historyPages++;
+      if(job.kind==='sync'&&job.payload.resource==='orders'&&['all','year'].includes(job.payload.scope))historyPages++;
       try {
         const lease = await store.pool.query("UPDATE jobs SET lease_until=now()+interval '3 minutes' WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING id", [job.id, job.lease_token]);
         if (!lease.rows.length) throw new Error('Job lease was lost before processing');

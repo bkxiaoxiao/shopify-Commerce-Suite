@@ -63,6 +63,11 @@ registerTranslations({
   '重新检查订单权限': 'Check order access again',
   '上次导入仅包含最近 60 天；请刷新以导入全店历史订单。': 'The previous import covered only the last 60 days. Refresh to import the full order history.',
   '全店历史订单导入已完成：{count} 条。': 'Full order-history import completed: {count} orders.',
+  '已获历史订单读取权限；此店铺默认只导入 {year} 年订单。': 'Historical order access is granted. This store imports only orders from {year} by default.',
+  '上次导入仅包含最近 60 天；请刷新以导入 {year} 年订单。': 'The previous import covered only the last 60 days. Refresh to import orders from {year}.',
+  '{year} 年订单导入已完成：{count} 条。': 'Order import for {year} completed: {count} orders.',
+  '正在导入 {year} 年订单，尚未签发任何发票。': 'Importing orders from {year}. This does not issue any invoices.',
+  '订单导入已完成。': 'Order import completed.',
   '正在导入全店历史订单，尚未签发任何发票。': 'Importing the full order history. This does not issue any invoices.',
   '订单列表读取失败，请重试。': 'The order list could not be loaded. Try again.',
   '重试读取订单': 'Retry loading orders',
@@ -208,17 +213,17 @@ function serverState(ctx){
   return state;
 }
 function orderCount(ctx){return serverOrders(ctx)?serverState(ctx).result?.unfilteredTotal??records(ctx).ordersPage.unfilteredTotal??records(ctx).ordersPage.total:orders(ctx).length;}
-function syncState(ctx){const raw=ctx.read('last-order-sync',{})||{};return {pending:raw.status==='running'&&raw.complete!==true,at:raw.complete?raw.updatedAt:null,error:raw.status==='failed'?(raw.lastErrorCode||'ORDER_SYNC_FAILED'):null,attempted:Boolean(raw.syncId),scope:raw.scope,count:raw.count||0,complete:raw.complete===true};}
+function syncState(ctx){const raw=ctx.read('last-order-sync',{})||{};return {pending:raw.status==='running'&&raw.complete!==true,at:raw.complete?raw.updatedAt:null,error:raw.status==='failed'?(raw.lastErrorCode||'ORDER_SYNC_FAILED'):null,attempted:Boolean(raw.syncId),scope:raw.scope,year:Number.isSafeInteger(raw.year)?raw.year:null,count:raw.count||0,complete:raw.complete===true};}
 function syncPending(ctx){return requesting.has(ctx.store)||syncState(ctx).pending===true;}
 function importStatus(ctx){
-  const sync=syncState(ctx),state=workspaceState(ctx),connected=records(ctx).connection?.connected===true;
-  const heading=syncPending(ctx)?t(sync.scope==='all'?'正在导入全店历史订单，尚未签发任何发票。':'正在导入订单，尚未签发任何发票。'):sync.error?t('订单导入遇到问题，请重新刷新或查看后台任务。'):sync.at?t('最近订单导入：{time}',{time:esc(date(sync.at))}):t(connected?'尚未同步':'请先连接 Shopify，再读取现有订单。');
+  const sync=syncState(ctx),state=workspaceState(ctx),connected=records(ctx).connection?.connected===true,range=records(ctx).orderImportRange,yearRange=range?.scope==='year'&&Number.isSafeInteger(range.year);
+  const heading=syncPending(ctx)?sync.scope==='year'&&sync.year?t('正在导入 {year} 年订单，尚未签发任何发票。',{year:sync.year}):t(sync.scope==='all'?'正在导入全店历史订单，尚未签发任何发票。':'正在导入订单，尚未签发任何发票。'):sync.error?t('订单导入遇到问题，请重新刷新或查看后台任务。'):sync.at?t('最近订单导入：{time}',{time:esc(date(sync.at))}):t(connected?'尚未同步':'请先连接 Shopify，再读取现有订单。');
   let access='';
   if(serverOrders(ctx)&&connected){
-    access=state.access?.allOrders===true?t('已获全历史订单读取权限；刷新将导入全店订单，包含 60 天以前的订单。'):state.access?.allOrders===false?t('尚未授予全历史订单权限（read_all_orders）。请在 Shopify 应用配置中启用并发布该权限，批准后重新连接店铺，再刷新订单。'):t(state.accessError?'无法确认全历史订单权限，请重新检查。':'正在检查全历史订单读取权限…');
+    access=state.access?.allOrders===true?yearRange?t('已获历史订单读取权限；此店铺默认只导入 {year} 年订单。',{year:range.year}):t('已获全历史订单读取权限；刷新将导入全店订单，包含 60 天以前的订单。'):state.access?.allOrders===false?t('尚未授予全历史订单权限（read_all_orders）。请在 Shopify 应用配置中启用并发布该权限，批准后重新连接店铺，再刷新订单。'):t(state.accessError?'无法确认全历史订单权限，请重新检查。':'正在检查全历史订单读取权限…');
     if(state.access?.allOrders===false||state.accessError)access+=` ${button('check-order-access','重新检查订单权限',state.accessLoading)}`;
   }
-  const completion=sync.complete?(sync.scope==='all'?t('全店历史订单导入已完成：{count} 条。',{count:sync.count}):t('上次导入仅包含最近 60 天；请刷新以导入全店历史订单。')):'';
+  const completion=sync.complete?(sync.scope==='all'?t('全店历史订单导入已完成：{count} 条。',{count:sync.count}):sync.scope==='year'?sync.year?t('{year} 年订单导入已完成：{count} 条。',{year:sync.year,count:sync.count}):t('订单导入已完成。'):yearRange?t('上次导入仅包含最近 60 天；请刷新以导入 {year} 年订单。',{year:range.year}):t('上次导入仅包含最近 60 天；请刷新以导入全店历史订单。')):'';
   return `<strong>${heading}</strong>${access?`<span>${access}</span>`:''}${completion?`<span>${completion}</span>`:''}`;
 }
 function updateOrderList(ctx){
@@ -308,12 +313,12 @@ function stillVisible(ctx){return document.querySelector('#invoice-workspace')?.
 function beginPolling(ctx){
   clearTimeout(pollTimer);
   if(!syncPending(ctx)){pollCounts.delete(ctx.store);return;}
-  if(syncState(ctx).scope!=='all'&&(pollCounts.get(ctx.store)||0)>=40)return;
+  if(!['all','year'].includes(syncState(ctx).scope)&&(pollCounts.get(ctx.store)||0)>=40)return;
   pollTimer=setTimeout(async()=>{if(!stillVisible(ctx))return;pollCounts.set(ctx.store,(pollCounts.get(ctx.store)||0)+1);try{
     await ctx.runtime.hydrate(ctx.store);if(!stillVisible(ctx))return;
     if(serverOrders(ctx))await loadOrderPage(ctx,{force:true});else updateOrderList(ctx);
     beginPolling(ctx);
-  }catch(error){fail(ctx,error);}},syncState(ctx).scope==='all'?5000:2200);
+  }catch(error){fail(ctx,error);}},['all','year'].includes(syncState(ctx).scope)?5000:2200);
 }
 async function syncOrders(ctx,automatic=false){
   if(requesting.has(ctx.store))return;

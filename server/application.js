@@ -11,6 +11,7 @@ import {validateQuote,createInvoiceSnapshot,renderDocumentHtml,validateManualInv
 import {validateSubscription} from './domain/restock.js';
 import {decimalMinor} from './shopify.js';
 import {orderListPage} from './order-list.js';
+import {configuredOrderRange,orderImportWindow} from './order-import-range.js';
 import {generatePdf} from './pdf.js';
 import {validateDocumentSettings,validateRestockSettings,resolveRestockLanguage,assertDeliveryReady,deliveryChannel} from './domain/communication-settings.js';
 import {communicationStatus,templatePreview,FLOW_TRIGGERS} from './communication.js';
@@ -59,7 +60,7 @@ export function createApplication({config,store,shopify,runJobs}={}){
     const products=productRows.map(r=>r.data);
     const docValues=documents.map(r=>r.snapshot);
     const documentList=documents.map(row=>row.snapshot?.invoiceDetails?.logoDataUrl?{...row,snapshot:{...row.snapshot,invoiceDetails:{...row.snapshot.invoiceDetails,logoDataUrl:undefined}}}:row);
-    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents:documentList,orders:ordersPage.orders,ordersPage,invoiceSetup:{sellerReady:invoiceSellerReady(state[`commerce-documents-${id}`]?.value?.settings||{})},subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
+    return {mode:config.mode,stores:visibleStores(config,user),state,products,documents:documentList,orders:ordersPage.orders,ordersPage,orderImportRange:configuredOrderRange(config,id),invoiceSetup:{sellerReady:invoiceSellerReady(state[`commerce-documents-${id}`]?.value?.settings||{})},subscriptions:subscriptions.map(r=>({...r.data,id:r.id,active:r.active,status:r.data.status||(r.active?'waiting':'unsubscribed')})),jobs:jobs.map(({id,kind,status,attempts,run_at,last_error,created_at})=>({id,kind,status,attempts,run_at,last_error,created_at})),connection:{connected:!!(connection?.active&&connection.token_cipher),lastSync:state['last-sync']?.value||null},communication:await communicationStatus(config,store,selected),metrics:{associatedSalesMinor:null,associatedOrders:null,invoiceCount:docValues.filter(d=>d.type==='invoice').length,subscriptionCount:subscriptions.filter(r=>r.active).length,queuedJobs:jobs.filter(j=>['pending','running'].includes(j.status)).length,quoteOutstandingMinor:docValues.filter(d=>d.type==='quote').reduce((n,d)=>n+d.totalMinor,0),shippingRuleCount:state[`shipping-rules-${id}`]?.value?.length||0,bundleCount:state[`commerce-bundles-${id}`]?.value?.length||0,shippingQuoteCount:null,shippingSuccessRate:null,restockOrderCount:null}};
   }
   async function flowState(id){return Object.fromEntries(await Promise.all(Object.values(FLOW_TRIGGERS).map(async handle=>[handle,await store.get(id,`flow-lifecycle:${handle}`,null)])));}
   async function regenerationPreview(id,documentId){
@@ -264,17 +265,18 @@ export function createApplication({config,store,shopify,runJobs}={}){
           activeInstallation(await store.installation(id));
           const access=await shopify.orderReadAccess(id);
           if(!access.allOrders)fail(412,'Full order history requires read_all_orders and read_orders. Release the updated Shopify app permissions, approve them for this store, then retry.');
+          const window=await orderImportWindow(shopify,id,configuredOrderRange(config,id));
           const result=await store.transaction(async client=>{
             activeInstallation((await client.query('SELECT * FROM installations WHERE shop_id=$1 FOR UPDATE',[id])).rows[0]);
             // Match the worker lock order before superseding an in-flight page.
             await client.query("SELECT value FROM app_state WHERE shop_id=$1 AND key='last-order-sync' FOR UPDATE",[id]);
-            const pending=(await client.query("SELECT id,payload FROM jobs WHERE shop_id=$1 AND kind='sync' AND payload->>'resource'='orders' AND payload->>'scope'='all' AND payload->>'syncId'=(SELECT value->>'syncId' FROM app_state WHERE shop_id=$1 AND key='last-order-sync') AND status IN('pending','running') ORDER BY created_at DESC LIMIT 1",[id])).rows[0];
+            const pending=(await client.query("SELECT id,payload FROM jobs WHERE shop_id=$1 AND kind='sync' AND payload->>'resource'='orders' AND payload->>'strategy'='bulk' AND payload->>'scope'=$2 AND COALESCE(payload->>'year','')=$3 AND payload->>'syncId'=(SELECT value->>'syncId' FROM app_state WHERE shop_id=$1 AND key='last-order-sync') AND status IN('pending','running') ORDER BY created_at DESC LIMIT 1",[id,window.scope,String(window.year??'')])).rows[0];
             if(pending){await client.query("UPDATE app_state SET value=(value - 'lastErrorCode') || jsonb_build_object('status','running','updatedAt',$3::text),revision=revision+1,updated_at=now() WHERE shop_id=$1 AND key='last-order-sync' AND value->>'syncId'=$2 AND value->>'status'='failed'",[id,pending.payload.syncId,new Date().toISOString()]);return {jobId:pending.id,reused:true};}
             await client.query("UPDATE jobs SET status='cancelled',lease_token=NULL,lease_until=NULL WHERE shop_id=$1 AND kind='sync' AND payload->>'resource'='orders' AND payload->>'orderId' IS NULL AND status IN('pending','running')",[id]);
-            const until=new Date().toISOString(),since=null,scope='all',syncId=randomUUID(),jobId=randomUUID();
-            const state={syncId,scope,since,until,startedAt:until,updatedAt:until,status:'running',complete:false,count:0,reviewRequiredCount:0,cursor:null};
+            const {since,until,scope}=window,syncId=randomUUID(),jobId=randomUUID(),strategy='bulk';
+            const state={...window,syncId,strategy,startedAt:new Date().toISOString(),updatedAt:until,status:'running',complete:false,count:0,reviewRequiredCount:0,cursor:null};
             await client.query('INSERT INTO app_state(shop_id,key,value) VALUES($1,$2,$3) ON CONFLICT(shop_id,key) DO UPDATE SET value=EXCLUDED.value,revision=app_state.revision+1,updated_at=now()',[id,'last-order-sync',JSON.stringify(state)]);
-            await store.enqueue(id,'sync',{resource:'orders',scope,since,until,syncId},jobId,client);
+            await store.enqueue(id,'sync',{resource:'orders',...window,strategy,syncId},jobId,client);
             return {jobId,reused:false};
           });
           await store.audit(id,'orders.sync_requested',{jobId:result.jobId,reused:result.reused});return json(res,202,result);

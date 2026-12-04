@@ -18,6 +18,18 @@ remain identifiable in `last-order-sync`; a completed legacy import is never
 labelled as a completed full-history import. New imports only cache orders and
 leave invoice numbering, automatic invoicing and notification preferences alone.
 
+Initial backfills use Shopify Bulk Operations and stream their JSONL export
+inside the app service, with atomic 500-order checkpoints and bounded 5,000-row
+continuations. Signed download URLs stay in private job payloads; failed,
+partial or truncated exports cannot report a completed import.
+
+`ORDER_IMPORT_RANGES_JSON` sets the default backfill range per store. For this
+installation, `{"us":{"scope":"year","year":2026}}` imports US orders created
+in 2026 in the Shopify store's IANA time zone (`America/New_York`, starting
+`2026-01-01T05:00:00Z`). The upper bound is the earlier of the sync start time or
+the next local year. Germany keeps the default all-history range. Existing
+cached records and issued documents are not deleted when a range is narrowed.
+
 The order list reads database pages of 20 records, with counts, search and
 eligibility filters across all imported orders. It no longer relies on the
 bootstrap's former 1,000-row list cap. Page requests are isolated by store;

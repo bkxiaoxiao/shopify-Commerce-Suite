@@ -70,3 +70,27 @@ test('full-history permission failures retain exact English and explain the requ
  ];
  try{for(const [en,zh]of messages){setLanguage('en');assert.equal(translateError(en),en);setLanguage('zh');assert.equal(translateError(en),zh);}}finally{setLanguage('en');}
 });
+
+
+test('the US year range stays explicit in English and Chinese without claiming full-history completion',async()=>{
+ const prior=globalThis.document;setLanguage('en');
+ const ctx=context('history-year-complete',async()=>{throw new Error('No paging expected');},{sync:{scope:'year',year:2026,count:300}}),f=dom(ctx);
+ ctx.runtime.data.orderImportRange={scope:'year',year:2026};globalThis.document=f.document;
+ try{
+  f.mount();await settle();let html=renderInvoiceWorkspace(ctx);assert.match(html,/This store imports only orders from 2026 by default/);assert.match(html,/Order import for 2026 completed: 300 orders/);assert.doesNotMatch(html,/Full order-history import completed|Refresh to import all store orders/);
+  setLanguage('zh');html=renderInvoiceWorkspace(ctx);assert.match(html,/此店铺默认只导入 2026 年订单/);assert.match(html,/2026 年订单导入已完成：300 条/);assert.doesNotMatch(html,/全店历史订单导入已完成|刷新将导入全店订单/);
+ }finally{globalThis.document=prior;setLanguage('en');}
+});
+
+test('a long yearly import keeps polling after forty updates and reports its actual year',async()=>{
+ const prior=globalThis.document,priorSetTimeout=globalThis.setTimeout,priorClearTimeout=globalThis.clearTimeout,scheduled=[];
+ setLanguage('en');const ctx=context('history-year-running',async()=>page(1),{sync:{scope:'year',year:2026,status:'running',complete:false}}),f=dom(ctx);
+ ctx.runtime.data.orderImportRange={scope:'year',year:2026};globalThis.document=f.document;
+ globalThis.setTimeout=(fn,delay)=>{scheduled.push({fn,delay});return scheduled.length;};globalThis.clearTimeout=()=>{};
+ try{
+  f.mount();await settle();let html=renderInvoiceWorkspace(ctx);assert.match(html,/Importing orders from 2026/);assert.doesNotMatch(html,/Importing the full order history/);
+  for(let index=0;index<42;index++){assert.equal(scheduled.length,1);const next=scheduled.shift();assert.equal(next.delay,5000);await next.fn();}
+  assert.equal(scheduled.length,1,'A yearly history import must continue refreshing after the old forty-update cutoff');
+  setLanguage('zh');html=renderInvoiceWorkspace(ctx);assert.match(html,/正在导入 2026 年订单/);assert.doesNotMatch(html,/正在导入全店历史订单/);assert.ok(ctx.calls.every(([,options])=>!options?.method||options.method==='GET'));
+ }finally{globalThis.setTimeout=priorSetTimeout;globalThis.clearTimeout=priorClearTimeout;globalThis.document=prior;setLanguage('en');}
+});

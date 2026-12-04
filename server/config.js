@@ -31,6 +31,9 @@ export function loadConfig(env=process.env) {
     return {id:store.id,name:String(store.name||store.id),domain:store.domain||null,country:store.country,currency:store.currency};
   });
   if(new Set(stores.filter(s=>s.domain).map(s=>s.domain)).size!==stores.filter(s=>s.domain).length)throw new Error('Store domains must be unique');
+  const orderImportRanges=JSON.parse(env.ORDER_IMPORT_RANGES_JSON||'{}');
+  if(!orderImportRanges||typeof orderImportRanges!=='object'||Array.isArray(orderImportRanges))throw new Error('ORDER_IMPORT_RANGES_JSON must be an object');
+  for(const [id,range]of Object.entries(orderImportRanges))if(!seen.has(id)||!range||typeof range!=='object'||Array.isArray(range)||!['all','year'].includes(range.scope)||Object.keys(range).some(key=>!['scope','year'].includes(key))||(range.scope==='year'? !Number.isInteger(range.year)||range.year<2000||range.year>9998 : range.year!==undefined))throw new Error('Invalid per-store order import range');
   const credentials=JSON.parse(env.SHOPIFY_SHOP_CREDENTIALS||'{}');
   const allowlist=new Set((env.SHOPIFY_SHOPS_ALLOWLIST||stores.map(s=>s.domain).filter(Boolean).join(',')).split(',').filter(Boolean));
   for(const s of stores)if(s.domain&&!allowlist.has(s.domain))throw new Error(`Store ${s.id} is outside SHOPIFY_SHOPS_ALLOWLIST`);
@@ -39,7 +42,7 @@ export function loadConfig(env=process.env) {
   for(const key of ['SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE','SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE'])if(env[key]&&!/^[a-z][a-z0-9-]{2,100}$/.test(env[key]))throw new Error(`${key} must be a published extension handle`);
   return {mode,production,shopifyAuthMode,port:Number(env.PORT||8080),host:'0.0.0.0',appUrl:parsed.origin,authSecret,encryptionKey,
     databaseUrl:env.DATABASE_URL,dbAutoMigrate:env.DB_AUTO_MIGRATE!=='false',adminPassword:env.ADMIN_PASSWORD,
-    taskSecret:env.INTERNAL_TASK_SECRET,mailFrom:env.MAIL_FROM,resendApiKey:env.RESEND_API_KEY,stores,allowlist,
+    taskSecret:env.INTERNAL_TASK_SECRET,mailFrom:env.MAIL_FROM,resendApiKey:env.RESEND_API_KEY,stores,allowlist,orderImportRanges,
     flowRestockTriggerHandle:env.SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE,flowDocumentTriggerHandle:env.SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE,
     shopifyApiVersion:env.SHOPIFY_API_VERSION||'2026-10',shopifyScopes:env.SHOPIFY_SCOPES||'read_products,read_inventory,read_locations,read_orders,read_all_orders,write_app_proxy,write_shipping,write_discounts',
     credentialsFor};
