@@ -16,7 +16,7 @@ test('invoice workspace imports orders and issues immutable invoices without sen
   await store.set('de', 'commerce-documents-de', { settings });
   let sourceUpdatedAt = '2026-11-29T12:00:00Z', fetches = 0;
   const order = () => ({ id: 'gid://shopify/Order/101', name: '#101', currency: 'EUR', shopCurrency: 'EUR', customerLocale: null, issuedAt: '2026-10-01', createdAt: '2026-10-01T12:00:00Z', sourceUpdatedAt, customer: { name: 'Sample customer', email: 'customer@example.invalid', address: ['Customer street'], countryCode: 'DE' }, lineItems: [{ id: '1', title: 'Sample product', quantity: 2, unitPriceMinor: 1000, discountMinor: 100, taxMinor: 361 }], taxesIncluded: false, shippingMinor: 500, shippingTaxMinor: 95, totalMinor: 2856 });
-  const shopify = { invoiceSellerProfile: async shop => { assert.equal(shop, 'de'); return { source: 'shopify', usedStoreName: true, seller: { name: 'Example shop display name', address: ['Actual sample shop address'], countryCode: 'DE', email: 'shop@example.invalid', vatNumber: '' } }; }, fetchOrderForInvoice: async (shop, gid) => { fetches++; assert.equal(shop, 'de'); assert.equal(gid, 'gid://shopify/Order/101'); return order(); } };
+  const shopify = { orderReadAccess: async () => ({allOrders:true,scopes:['read_orders','read_all_orders']}), invoiceSellerProfile: async shop => { assert.equal(shop, 'de'); return { source: 'shopify', usedStoreName: true, seller: { name: 'Example shop display name', address: ['Actual sample shop address'], countryCode: 'DE', email: 'shop@example.invalid', vatNumber: '' } }; }, fetchOrderForInvoice: async (shop, gid) => { fetches++; assert.equal(shop, 'de'); assert.equal(gid, 'gid://shopify/Order/101'); return order(); } };
   const server = createApplication({ config, store, shopify, runJobs: async () => { throw new Error('Workspace requests must never run delivery jobs'); } });
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   const base = `http://127.0.0.1:${server.address().port}`, cookie = `cs_session=${signToken({ role: 'admin', shop: stores[0].domain }, config.authSecret)}`;
@@ -28,7 +28,7 @@ test('invoice workspace imports orders and issues immutable invoices without sen
       assert.equal((await request('/api/stores/other/orders/sync', { method: 'POST', body: {} })).status, 403);
       const [a, b] = await Promise.all([1, 2].map(async () => (await request('/api/stores/de/orders/sync', { method: 'POST', body: {} })).json()));
       assert.equal(a.jobId, b.jobId); assert.equal([a.reused, b.reused].filter(Boolean).length, 1);
-      const state = await store.get('de', 'last-order-sync'); assert.equal(state.complete, false); assert.equal(state.status, 'running'); assert.equal(Date.parse(state.until) - Date.parse(state.since), 60 * 86400000);
+      const state = await store.get('de', 'last-order-sync'); assert.equal(state.complete, false); assert.equal(state.status, 'running'); assert.equal(state.since, null); assert.equal(state.scope, 'all');
       assert.deepEqual(await counts(), { documents: 0, counters: 0 });
       assert.equal((await store.list('jobs', 'de')).length, 1);
     });

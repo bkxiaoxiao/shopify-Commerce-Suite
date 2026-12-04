@@ -48,7 +48,7 @@ function variantFor(data, available, market) {
   };
 }
 
-export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
+export function createJobRunner({ config, store, shopify, fetchImpl = fetch, now = Date.now }) {
   function configuredShop(shopId) {
     const shop = config.stores.find(value => value.id === shopId);
     if (!shop) throw new Error('The configured store no longer exists');
@@ -92,7 +92,7 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
     await active(job.shop_id);
     if (job.payload.resource === 'orders') {
       if (job.payload.orderId) return { order: (await shopify.refreshOrder(job.shop_id, job.payload.orderId)).id };
-      return shopify.syncOrders(job.shop_id, job.payload.cursor ?? null, { since: job.payload.since, until: job.payload.until, syncId: job.payload.syncId, jobId: job.id, leaseToken: job.lease_token });
+      return shopify.syncOrders(job.shop_id, job.payload.cursor ?? null, { since: job.payload.since, until: job.payload.until, scope: job.payload.scope, beforeId: job.payload.beforeId, lastOrderId: job.payload.lastOrderId, connectionCount: job.payload.connectionCount, syncId: job.payload.syncId, jobId: job.id, leaseToken: job.lease_token });
     }
     if (job.payload.resource && job.payload.resource !== 'products') throw new Error('This sync resource is not implemented');
     const prior = await store.list('products', job.shop_id);
@@ -373,11 +373,18 @@ export function createJobRunner({ config, store, shopify, fetchImpl = fetch }) {
   }
   return async function run(limit = 5) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 5) throw new Error('Job limit must be an integer between 1 and 5');
-    const deadline = Date.now() + 55000;
+    const startedAt=now(),deadline=startedAt+55000,historyClaimDeadline=startedAt+35000;
     const results = [];
-    for (let processed = 0; processed < limit && Date.now() < deadline; processed++) {
-      const [job] = await store.claim(1);
+    let generalClaims=0,historyPages=0;
+    while(now()<deadline){
+      const orderHistoryOnly=generalClaims>=limit;
+      // Only read-only history imports may use the extra budget. Stop claiming
+      // with 20 seconds left for Shopify's bounded fetch and durable completion.
+      if(orderHistoryOnly&&(historyPages>=100||now()>=historyClaimDeadline))break;
+      const [job] = await store.claim(1,{orderHistoryOnly});
       if (!job) break;
+      if(!orderHistoryOnly)generalClaims++;
+      if(job.kind==='sync'&&job.payload.resource==='orders'&&job.payload.scope==='all')historyPages++;
       try {
         const lease = await store.pool.query("UPDATE jobs SET lease_until=now()+interval '3 minutes' WHERE id=$1 AND lease_token=$2 AND status='running' RETURNING id", [job.id, job.lease_token]);
         if (!lease.rows.length) throw new Error('Job lease was lost before processing');

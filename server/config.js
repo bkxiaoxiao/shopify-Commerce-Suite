@@ -41,6 +41,6 @@ export function loadConfig(env=process.env) {
     databaseUrl:env.DATABASE_URL,dbAutoMigrate:env.DB_AUTO_MIGRATE!=='false',adminPassword:env.ADMIN_PASSWORD,
     taskSecret:env.INTERNAL_TASK_SECRET,mailFrom:env.MAIL_FROM,resendApiKey:env.RESEND_API_KEY,stores,allowlist,
     flowRestockTriggerHandle:env.SHOPIFY_FLOW_RESTOCK_TRIGGER_HANDLE,flowDocumentTriggerHandle:env.SHOPIFY_FLOW_DOCUMENT_TRIGGER_HANDLE,
-    shopifyApiVersion:env.SHOPIFY_API_VERSION||'2026-10',shopifyScopes:env.SHOPIFY_SCOPES||'read_products,read_inventory,read_locations,read_orders,write_app_proxy,write_shipping,write_discounts',
+    shopifyApiVersion:env.SHOPIFY_API_VERSION||'2026-10',shopifyScopes:env.SHOPIFY_SCOPES||'read_products,read_inventory,read_locations,read_orders,read_all_orders,write_app_proxy,write_shipping,write_discounts',
     credentialsFor};
 }

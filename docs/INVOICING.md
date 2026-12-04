@@ -4,10 +4,25 @@ The Documents page opens on Shopify orders. Opening the page for the first time
 queues a read-only import; **Refresh Shopify orders** updates that list. Importing
 orders does not create invoices, allocate invoice numbers, or send messages.
 
-The existing `read_orders` scope covers the most recent 60 days. Older orders
-require Shopify's separate all-orders approval and are outside this release.
-The sync uses cursor pagination, a fixed time window and durable jobs. Its
-`last-order-sync` state distinguishes running, complete and failed imports.
+Full historical imports require both `read_orders` and `read_all_orders` on the
+actual app installation. The app checks the granted scopes before queueing an
+all-history import; a missing grant is shown with reconnection instructions,
+not reported as a successful full import. Apps created under a merchant
+organization for its own stores can configure and release `read_all_orders`
+without Shopify approval. Partner-organization apps must request Shopify's
+approval first. Existing installations must grant the changed permissions.
+
+**Refresh Shopify orders** imports the shop's complete available order history
+with a fixed upper snapshot time and durable cursor jobs. Legacy 60-day jobs
+remain identifiable in `last-order-sync`; a completed legacy import is never
+labelled as a completed full-history import. New imports only cache orders and
+leave invoice numbering, automatic invoicing and notification preferences alone.
+
+The order list reads database pages of 20 records, with counts, search and
+eligibility filters across all imported orders. It no longer relies on the
+bootstrap's former 1,000-row list cap. Page requests are isolated by store;
+late results from a previous search, page or store do not replace the current
+list. Large history imports keep refreshing their progress while visible.
 
 ## Generate from an existing order
 
@@ -85,7 +100,13 @@ invoice details is rejected. These routes never enqueue email delivery.
 All endpoints require the current administrator session, tenant authorization
 and an allowed origin.
 
-- `POST /api/stores/:id/orders/sync` → a durable sync `jobId`.
+- `GET /api/stores/:id/orders/access` → the installation's current full-history
+  access status (`allOrders`) and granted scopes.
+- `GET /api/stores/:id/orders?page=1&search=&filter=all` →
+  `{orders, total, unfilteredTotal, page, pageSize:20, pageCount}`. Supported
+  filters are `all`, `ready`, `invoiced` and `review`.
+- `POST /api/stores/:id/orders/sync` → a durable full-history sync `jobId` after
+  checking `read_all_orders`; importing never issues or sends an invoice.
 - `POST /api/stores/:id/invoices/seller/import` with `{}` → fills only missing
   seller fields from the authorized Shopify shop, preserving notification
   preferences and using the current settings revision.
@@ -122,5 +143,6 @@ The existing complete-order checks still apply. Orders with unreconciled
 financial edits, refunds, cancellations or incomplete data require review;
 regeneration never substitutes a stale cached order after a fetch failure.
 
-References: [Shopify Order access and fields](https://shopify.dev/docs/api/admin-graphql/2026-10/objects/Order),
+References: [Shopify orders permissions](https://shopify.dev/docs/api/usage/access-scopes#orders-permissions),
+[Shopify Order access and fields](https://shopify.dev/docs/api/admin-graphql/2026-10/objects/Order),
 [orders query](https://shopify.dev/docs/api/admin-graphql/2026-10/queries/orders).

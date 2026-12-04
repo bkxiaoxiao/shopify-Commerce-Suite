@@ -5,6 +5,7 @@ import {ShopifyService} from '../server/shopify.js';
 import {orderFromGraphql,orderSummaryFromGraphql,normalizeShopifyOrderId} from '../server/order-adapter.js';
 import {createInvoiceSnapshot} from '../server/domain/documents.js';
 import {createJobRunner} from '../server/jobs.js';
+import {seal,unseal} from '../server/security.js';
 
 const money=(amount,currencyCode='GBP')=>({shopMoney:{amount,currencyCode:'GBP'},presentmentMoney:{amount,currencyCode}});
 const connection=(nodes,hasNextPage=false,endCursor=null)=>({nodes,pageInfo:{hasNextPage,endCursor}});
@@ -15,13 +16,102 @@ function source(){
     subtotalPriceSet:money('180.00'),currentSubtotalPriceSet:money('180.00'),totalDiscountsSet:money('25.00'),currentTotalDiscountsSet:money('25.00'),totalTaxSet:money('37.00'),currentTotalTaxSet:money('37.00'),totalPriceSet:money('222.00'),originalTotalPriceSet:money('222.00'),currentTotalPriceSet:money('222.00'),currentShippingPriceSet:money('5.00'),totalOutstandingSet:money('0.00'),totalRefundedSet:money('0.00'),totalTipReceivedSet:money('0.00'),originalTotalAdditionalFeesSet:null,currentTotalAdditionalFeesSet:null,originalTotalDutiesSet:null,currentTotalDutiesSet:null};
 }
 async function fixture(t){const store=await createStore({production:false});await store.init({skipLock:true});t.after(()=>store.close());const config={mode:'production',stores:[{id:'uk',domain:'example.myshopify.com'}]};const shopify=new ShopifyService(config,store,()=>{throw new Error('No external calls expected');});await store.saveInstallation('uk','mock-encrypted-token','mock-carrier');return {store,config,shopify};}
-async function syncJob(store,syncId='sync-a'){
+async function syncJob(store,syncId='sync-a',extra={}){
   const until=new Date().toISOString(),since=new Date(Date.parse(until)-60*86400000).toISOString();
-  await store.set('uk','last-order-sync',{syncId,since,until,startedAt:until,updatedAt:until,status:'running',complete:false,count:0,reviewRequiredCount:0,cursor:null});
-  await store.enqueue('uk','sync',{resource:'orders',syncId,since,until},`first-${syncId}`);
+  await store.set('uk','last-order-sync',{syncId,since,until,startedAt:until,updatedAt:until,status:'running',complete:false,count:0,reviewRequiredCount:0,cursor:null,...extra});
+  await store.enqueue('uk','sync',{resource:'orders',syncId,since,until,...extra},`first-${syncId}`);
   return (await store.claim(1))[0];
 }
 const options=job=>({...job.payload,jobId:job.id,leaseToken:job.lease_token});
+const allAccess=()=>({allOrders:true,scopes:['read_orders','read_all_orders']});
+const historicalSource=(id=123)=>({...source(),id:`gid://shopify/Order/${id}`,createdAt:'2020-02-02T03:00:00Z',updatedAt:'2020-02-02T03:00:01Z'});
+
+test('full-history permissions are verified against the installation and require both order scopes',async t=>{
+  const {shopify}=await fixture(t);let handles=['read_orders','read_all_orders'];
+  shopify.graphql=async(id,query)=>{assert.equal(id,'uk');assert.match(query,/currentAppInstallation\{id accessScopes\{handle\}\}/);return {currentAppInstallation:{id:'gid://shopify/AppInstallation/1',accessScopes:handles.map(handle=>({handle}))}};};
+  assert.equal((await shopify.orderReadAccess('uk')).allOrders,true);
+  handles=['write_orders','read_all_orders'];assert.equal((await shopify.orderReadAccess('uk')).allOrders,true);
+  for(const values of [['read_orders'],['read_all_orders'],[]]){handles=values;assert.equal((await shopify.orderReadAccess('uk')).allOrders,false);}
+  shopify.graphql=async()=>({currentAppInstallation:{id:'installation',accessScopes:[{}]}});await assert.rejects(shopify.orderReadAccess('uk'),{status:502});
+});
+
+test('scope upgrades refresh an existing organization token once and never queue unrelated work',async t=>{
+  const {shopify,store,config}=await fixture(t);config.shopifyScopes='read_orders,read_all_orders';let refreshed=false,calls=0;
+  shopify.graphql=async()=>{calls++;return {currentAppInstallation:{id:'installation',accessScopes:(refreshed?['read_orders','read_all_orders']:['read_orders']).map(handle=>({handle}))}};};
+  shopify.accessToken=async(id,options)=>{assert.equal(id,'uk');assert.deepEqual(options,{refreshClientCredentials:true,refreshMissingScopes:['read_all_orders']});refreshed=true;return 'not-a-real-token';};
+  assert.equal((await shopify.orderReadAccess('uk')).allOrders,true);assert.equal(calls,2);assert.equal((await store.list('jobs','uk')).length,0);
+  refreshed=false;shopify.accessToken=async()=>{throw Object.assign(new Error('Permissions not yet approved'),{status:412});};assert.equal((await shopify.orderReadAccess('uk')).allOrders,false);
+});
+
+test('organization permission refresh replaces an unexpired token only after all required scopes are granted',async t=>{
+  const {shopify,store,config}=await fixture(t);config.shopifyScopes='read_orders,read_all_orders';config.encryptionKey=Buffer.alloc(32,17).toString('base64');let grants=0;
+  const original=seal({strategy:'client_credentials',access_token:'fixture-old-access',scope:'read_orders',expiresAt:Date.now()+86400000},config.encryptionKey);
+  await store.saveInstallation('uk',original,'stable-carrier');
+  shopify.tokenRequest=async()=>{grants++;return {strategy:'client_credentials',access_token:'fixture-new-access',scope:'read_orders,read_all_orders',expiresAt:Date.now()+86400000};};
+  assert.equal(await shopify.accessToken('uk'),'fixture-old-access');assert.equal(grants,0);
+  assert.equal(await shopify.accessToken('uk',{refreshClientCredentials:true}),'fixture-new-access');assert.equal(grants,1);
+  const row=await store.installation('uk');assert.equal(row.carrier_token,'stable-carrier');assert.equal(unseal(row.token_cipher,config.encryptionKey).scope,'read_orders,read_all_orders');
+  shopify.tokenRequest=async()=>({strategy:'client_credentials',access_token:'insufficient',scope:'read_orders',expiresAt:Date.now()+86400000});
+  await assert.rejects(shopify.accessToken('uk',{refreshClientCredentials:true}),{status:412});assert.equal((await store.installation('uk')).token_cipher,row.token_cipher);assert.equal((await store.list('jobs','uk')).length,0);
+});
+
+test('installation access does not bypass an older cached token and upgraded tokens are not regranted repeatedly',async t=>{
+  const {shopify,store,config}=await fixture(t);config.shopifyScopes='read_orders,read_all_orders';config.encryptionKey=Buffer.alloc(32,18).toString('base64');let grants=0;
+  await store.saveInstallation('uk',seal({strategy:'client_credentials',access_token:'fixture-old-access',scope:'read_orders',expiresAt:Date.now()+86400000},config.encryptionKey));
+  shopify.graphql=async()=>({currentAppInstallation:{id:'installation',accessScopes:['read_orders','read_all_orders'].map(handle=>({handle}))}});
+  shopify.tokenRequest=async()=>{grants++;return {strategy:'client_credentials',access_token:'fixture-new-access',scope:'read_orders,read_all_orders',expiresAt:Date.now()+86400000};};
+  assert.equal((await shopify.orderReadAccess('uk')).allOrders,true);assert.equal(grants,1);assert.equal(unseal((await store.installation('uk')).token_cipher,config.encryptionKey).access_token,'fixture-new-access');
+  assert.equal((await shopify.orderReadAccess('uk')).allOrders,true);assert.equal(grants,1);
+});
+
+test('full-history imports include old orders with only a fixed upper snapshot bound and never issue documents',async t=>{
+  const {store,shopify}=await fixture(t),job=await syncJob(store,'all-history',{scope:'all',since:null});let accessChecks=0;
+  shopify.orderReadAccess=async()=>{accessChecks++;return allAccess();};
+  shopify.graphql=async(_,query,variables)=>{assert.match(query,/sortKey:ID,reverse:true/);assert.doesNotMatch(variables.query,/created_at:>=/);assert.equal(variables.query,`created_at:<='${job.payload.until}'`);assert.equal(variables.after,null);return {orders:connection([historicalSource()])};};
+  assert.deepEqual(await shopify.syncOrders('uk',null,options(job)),{orders:1,complete:true});
+  assert.equal(accessChecks,1);assert.equal((await store.list('orders','uk'))[0].data.createdAt,'2020-02-02T03:00:00.000Z');
+  const state=await store.get('uk','last-order-sync');assert.equal(state.scope,'all');assert.equal(state.since,null);assert.equal(state.complete,true);assert.equal(state.count,1);
+  assert.equal((await store.list('documents','uk')).length,0);assert.equal((await store.list('jobs','uk')).length,1);
+});
+
+test('full-history cursor pages remain replay-safe and retain the original snapshot and scope',async t=>{
+  const {store,shopify}=await fixture(t),job=await syncJob(store,'all-pages',{scope:'all',since:null});
+  shopify.orderReadAccess=async()=>allAccess();shopify.graphql=async()=>({orders:connection([historicalSource(1000)],true,'page-two')});
+  await shopify.syncOrders('uk',null,options(job));assert.equal((await shopify.syncOrders('uk',null,options(job))).duplicate,true);
+  assert.equal((await store.get('uk','last-order-sync')).count,1);assert.equal((await store.list('jobs','uk')).length,2);
+  await store.finish(job);const next=(await store.claim(1))[0];assert.equal(next.payload.scope,'all');assert.equal(next.payload.since,null);assert.equal(next.payload.until,job.payload.until);assert.equal(next.payload.lastOrderId,'1000');
+  shopify.graphql=async(_,query,variables)=>{assert.equal(variables.after,'page-two');return {orders:connection([historicalSource(999)])};};
+  await shopify.syncOrders('uk',next.payload.cursor,options(next));assert.equal((await store.get('uk','last-order-sync')).count,2);assert.equal((await store.get('uk','last-order-sync')).complete,true);
+});
+
+test('full-history partitions restart before 25000 orders and retain exact large ID boundaries',async t=>{
+  const {store,shopify}=await fixture(t),job=await syncJob(store,'all-large',{scope:'all',since:null,cursor:'segment-cursor',lastOrderId:'90071992547409932',connectionCount:4999,count:4999});let accessChecks=0;
+  shopify.orderReadAccess=async()=>{accessChecks++;return allAccess();};
+  shopify.graphql=async(_,query,variables)=>{assert.equal(variables.after,'segment-cursor');return {orders:connection([historicalSource('90071992547409931')],true,'unused-cursor')};};
+  assert.equal((await shopify.syncOrders('uk',job.payload.cursor,options(job))).complete,false);
+  const state=await store.get('uk','last-order-sync');assert.equal(state.count,5000);assert.equal(state.cursor,null);assert.equal(state.beforeId,'90071992547409931');assert.equal(state.connectionCount,0);
+  await store.finish(job);const next=(await store.claim(1))[0];assert.equal(next.payload.cursor,null);assert.equal(next.payload.beforeId,'90071992547409931');assert.equal(next.payload.connectionCount,0);
+  shopify.graphql=async(_,query,variables)=>{assert.equal(variables.after,null);assert.match(variables.query,/ AND id:<90071992547409931$/);assert.match(variables.query,/created_at:<=/);return {orders:connection([historicalSource('90071992547409930')])};};
+  await shopify.syncOrders('uk',null,options(next));assert.equal(accessChecks,1);assert.equal((await store.get('uk','last-order-sync')).count,5001);assert.equal((await store.get('uk','last-order-sync')).complete,true);
+});
+
+test('full-history imports refuse missing permissions, nonadvancing IDs and orders outside the snapshot',async t=>{
+  const {store,shopify}=await fixture(t),job=await syncJob(store,'all-invalid',{scope:'all',since:null});let calls=0;
+  shopify.orderReadAccess=async()=>({allOrders:false,scopes:['read_orders']});shopify.graphql=async()=>{calls++;return {orders:connection([])};};
+  await assert.rejects(shopify.syncOrders('uk',null,options(job)),error=>error.status===412&&/read_all_orders/.test(error.message));assert.equal(calls,0);
+  shopify.orderReadAccess=async()=>allAccess();
+  for(const nodes of [[historicalSource(123),historicalSource(123)],[historicalSource(122),historicalSource(123)],[{...historicalSource(123),createdAt:new Date(Date.parse(job.payload.until)+1000).toISOString()}]]){
+    shopify.graphql=async()=>({orders:connection(nodes)});await assert.rejects(shopify.syncOrders('uk',null,options(job)),{status:502});
+  }
+  assert.equal((await store.get('uk','last-order-sync')).count,0);assert.equal((await store.list('orders','uk')).length,0);
+});
+
+test('job runner forwards full-history progress fields without creating invoices or email jobs',async t=>{
+  const {store,config,shopify}=await fixture(t),job=await syncJob(store,'all-runner',{scope:'all',since:null,beforeId:'999',lastOrderId:'998',connectionCount:25,cursor:'next'});
+  await store.pool.query("UPDATE jobs SET status='pending',lease_token=NULL WHERE id=$1",[job.id]);
+  shopify.syncOrders=async(id,cursor,options)=>{assert.equal(id,'uk');assert.equal(cursor,'next');assert.equal(options.scope,'all');assert.equal(options.since,null);assert.equal(options.beforeId,'999');assert.equal(options.lastOrderId,'998');assert.equal(options.connectionCount,25);assert.equal(options.syncId,'all-runner');assert.ok(options.leaseToken);return {orders:0,complete:true};};
+  await createJobRunner({config,store,shopify})(1);assert.equal((await store.list('jobs','uk')).length,1);assert.equal((await store.list('documents','uk')).length,0);
+});
 
 test('complete paid GraphQL order reconciles actual item and shipping discounts without copying full PCD into summaries',()=>{
   const value=source(),before=structuredClone(value),canonical=orderFromGraphql(value);

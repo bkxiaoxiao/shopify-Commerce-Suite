@@ -56,7 +56,18 @@ registerTranslations({
   '订单导入已排队，将自动更新列表。': 'Order import is queued. The list will update automatically.',
   '正在导入订单，尚未签发任何发票。': 'Importing orders. No invoices are issued by this import.',
   '订单导入遇到问题，请重新刷新或查看后台任务。': 'Order import needs attention. Refresh it or review the background jobs.',
-  '可读取最近 {days} 天内 Shopify 向此应用开放的订单。': 'Imports orders from the last {days} days available to this app.',
+  '正在检查全历史订单读取权限…': 'Checking full order-history access…',
+  '已获全历史订单读取权限；刷新将导入全店订单，包含 60 天以前的订单。': 'Full order-history access is granted. Refresh to import all store orders, including orders older than 60 days.',
+  '尚未授予全历史订单权限（read_all_orders）。请在 Shopify 应用配置中启用并发布该权限，批准后重新连接店铺，再刷新订单。': 'Full order-history access (read_all_orders) has not been granted. Enable and release this permission in the Shopify app configuration, approve it, reconnect the store, then refresh orders.',
+  '无法确认全历史订单权限，请重新检查。': 'Full order-history access could not be confirmed. Check again.',
+  '重新检查订单权限': 'Check order access again',
+  '上次导入仅包含最近 60 天；请刷新以导入全店历史订单。': 'The previous import covered only the last 60 days. Refresh to import the full order history.',
+  '全店历史订单导入已完成：{count} 条。': 'Full order-history import completed: {count} orders.',
+  '正在导入全店历史订单，尚未签发任何发票。': 'Importing the full order history. This does not issue any invoices.',
+  '订单列表读取失败，请重试。': 'The order list could not be loaded. Try again.',
+  '重试读取订单': 'Retry loading orders',
+  '服务器返回了无效的订单分页数据。': 'The server returned invalid order-page data.',
+  '全历史订单读取': 'Full order history',
   '最近订单导入：{time}': 'Last order import: {time}',
   '请先连接 Shopify，再读取现有订单。': 'Connect Shopify before importing existing orders.',
   '尚无已导入订单。刷新 Shopify 订单后即可从订单开票。': 'No orders have been imported yet. Refresh Shopify orders to start invoicing.',
@@ -113,6 +124,8 @@ registerTranslations({
   'Shopify 订单来源': 'Shopify order',
 });
 const errorCopy = {
+  'Full order history requires read_all_orders and read_orders. Release the updated Shopify app permissions, approve them for this store, then retry.':'读取全店历史订单需要 read_all_orders 和 read_orders 权限。请发布更新后的 Shopify 应用权限，为此店铺批准权限后重试。',
+  'Full order history requires the read_all_orders and read_orders permissions. Release the updated Shopify app permissions and reconnect this store.':'读取全店历史订单需要 read_all_orders 和 read_orders 权限。请发布更新后的 Shopify 应用权限，并重新连接此店铺。',
   'Invoice seller name is required':'请填写开票主体名称',
   'Invoice seller billing address is required':'请填写开票主体账单地址',
   'Invoice seller country code is required':'请填写开票主体国家代码',
@@ -174,37 +187,104 @@ const field=(name,label,value='',attributes='')=>`<label class="field">${t(label
 const caption=source=>({paid:'已付款',authorized:'已授权',pending:'待付款',partially_paid:'部分付款',refunded:'已退款',partially_refunded:'部分退款',voided:'已作废'}[String(source||'').toLowerCase()]||source||'—');
 const knownReasons=new Set([...Object.keys(errorCopy),'invalid_order_id','already_invoiced','seller_details_required','order_requires_review','补齐开票主体后才可签发发票。','先查看订单']);
 const reasonText=reason=>knownReasons.has(reason)?translateError(t(reason)):t('订单数据需要核对，暂不能自动开票。');
-let view='orders',search='',filter='all',page=1;
-let activeStore;
+const workspaceStates=new Map();
 let pollTimer;
 const requested = new Set();
 const requesting = new Set();
 const pollCounts = new Map();
 const PAGE_SIZE=20;
-
-function syncState(ctx){const raw=ctx.read('last-order-sync',{})||{};return {pending:raw.status==='running'&&raw.complete!==true,at:raw.complete?raw.updatedAt:null,error:raw.status==='failed'?(raw.lastErrorCode||'ORDER_SYNC_FAILED'):null,attempted:Boolean(raw.syncId),windowDays:60};}
+function workspaceState(ctx){
+  if(!workspaceStates.has(ctx.store))workspaceStates.set(ctx.store,{view:'orders',search:'',filter:'all',page:1,request:0,loading:false,accessRequested:false});
+  return workspaceStates.get(ctx.store);
+}
+const serverOrders=ctx=>Boolean(records(ctx).ordersPage&&Array.isArray(records(ctx).ordersPage.orders));
+const queryKey=state=>JSON.stringify([state.page,state.search.trim(),state.filter]);
+function serverState(ctx){
+  const state=workspaceState(ctx),source=records(ctx).ordersPage;
+  if(state.source!==source){
+    state.source=source;state.request++;state.loading=false;state.error=null;
+    state.result=source;state.resultKey=JSON.stringify([source.page||1,'','all']);
+  }
+  return state;
+}
+function orderCount(ctx){return serverOrders(ctx)?serverState(ctx).result?.unfilteredTotal??records(ctx).ordersPage.unfilteredTotal??records(ctx).ordersPage.total:orders(ctx).length;}
+function syncState(ctx){const raw=ctx.read('last-order-sync',{})||{};return {pending:raw.status==='running'&&raw.complete!==true,at:raw.complete?raw.updatedAt:null,error:raw.status==='failed'?(raw.lastErrorCode||'ORDER_SYNC_FAILED'):null,attempted:Boolean(raw.syncId),scope:raw.scope,count:raw.count||0,complete:raw.complete===true};}
 function syncPending(ctx){return requesting.has(ctx.store)||syncState(ctx).pending===true;}
+function importStatus(ctx){
+  const sync=syncState(ctx),state=workspaceState(ctx),connected=records(ctx).connection?.connected===true;
+  const heading=syncPending(ctx)?t(sync.scope==='all'?'正在导入全店历史订单，尚未签发任何发票。':'正在导入订单，尚未签发任何发票。'):sync.error?t('订单导入遇到问题，请重新刷新或查看后台任务。'):sync.at?t('最近订单导入：{time}',{time:esc(date(sync.at))}):t(connected?'尚未同步':'请先连接 Shopify，再读取现有订单。');
+  let access='';
+  if(serverOrders(ctx)&&connected){
+    access=state.access?.allOrders===true?t('已获全历史订单读取权限；刷新将导入全店订单，包含 60 天以前的订单。'):state.access?.allOrders===false?t('尚未授予全历史订单权限（read_all_orders）。请在 Shopify 应用配置中启用并发布该权限，批准后重新连接店铺，再刷新订单。'):t(state.accessError?'无法确认全历史订单权限，请重新检查。':'正在检查全历史订单读取权限…');
+    if(state.access?.allOrders===false||state.accessError)access+=` ${button('check-order-access','重新检查订单权限',state.accessLoading)}`;
+  }
+  const completion=sync.complete?(sync.scope==='all'?t('全店历史订单导入已完成：{count} 条。',{count:sync.count}):t('上次导入仅包含最近 60 天；请刷新以导入全店历史订单。')):'';
+  return `<strong>${heading}</strong>${access?`<span>${access}</span>`:''}${completion?`<span>${completion}</span>`:''}`;
+}
+function updateOrderList(ctx){
+  if(!stillVisible(ctx))return;
+  const list=document.querySelector('#invoice-order-list');if(list){list.innerHTML=orderList(ctx);bindList(ctx);}
+  document.querySelectorAll('[data-invoice-action="view:orders"] span').forEach(count=>count.textContent=String(orderCount(ctx)));
+  const status=document.querySelector('.invoice-import-status');if(status){status.innerHTML=importStatus(ctx);bindList(ctx);}
+  const refreshButton=document.querySelector('[data-invoice-action="sync-orders"]');
+  if(refreshButton){refreshButton.textContent=t(syncPending(ctx)?'刷新导入状态':'刷新 Shopify 订单');refreshButton.disabled=records(ctx).connection?.connected!==true||workspaceState(ctx).access?.allOrders===false&&!syncPending(ctx);}
+}
+function validOrderPage(value){return value&&Array.isArray(value.orders)&&value.orders.length<=PAGE_SIZE&&Number.isSafeInteger(value.total)&&value.total>=0&&Number.isSafeInteger(value.unfilteredTotal)&&value.unfilteredTotal>=value.total&&Number.isSafeInteger(value.page)&&value.page>=1&&value.pageSize===PAGE_SIZE&&Number.isSafeInteger(value.pageCount)&&value.pageCount===Math.max(1,Math.ceil(value.total/PAGE_SIZE))&&value.page<=value.pageCount;}
+async function loadOrderPage(ctx,{force=false}={}){
+  if(!serverOrders(ctx))return;
+  const state=serverState(ctx),key=queryKey(state);
+  if(!force&&(state.resultKey===key||state.loading&&state.loadingKey===key))return;
+  const request=++state.request,source=state.source;
+  state.loading=true;state.loadingKey=key;state.error=null;updateOrderList(ctx);
+  try{
+    const params=new URLSearchParams({page:String(state.page),search:state.search.trim(),filter:state.filter});
+    const result=await ctx.api(`${endpoint(ctx)}/orders?${params}`);
+    if(!validOrderPage(result))throw new Error(t('服务器返回了无效的订单分页数据。'));
+    if(state.request!==request||state.source!==source||queryKey(state)!==key)return;
+    state.page=result.page;state.result=result;state.resultKey=queryKey(state);
+  }catch(error){if(state.request===request){state.error=error;state.resultKey=null;}}
+  finally{if(state.request===request){state.loading=false;updateOrderList(ctx);}}
+}
+async function loadOrderAccess(ctx,{force=false}={}){
+  const state=workspaceState(ctx);
+  if(!serverOrders(ctx)||records(ctx).connection?.connected!==true||state.accessLoading||state.accessRequested&&!force)return;
+  state.accessRequested=true;state.accessLoading=true;state.accessError=false;
+  try{
+    const value=await ctx.api(`${endpoint(ctx)}/orders/access`);
+    if(typeof value?.allOrders!=='boolean')throw new Error('Invalid order-access response');
+    state.access={allOrders:value.allOrders};
+  }catch{state.accessError=true;}
+  finally{state.accessLoading=false;updateOrderList(ctx);}
+  const sync=syncState(ctx);
+  if(stillVisible(ctx)&&state.view==='orders'&&state.access?.allOrders===true&&!orderCount(ctx)&&!sync.attempted&&!sync.pending&&!requested.has(ctx.store))syncOrders(ctx,true).catch(error=>fail(ctx,error));
+}
 function eligibility(ctx,order){const linked=order.invoice;if(linked)return {eligible:false,reason:null};if(!sellerReady(ctx))return {eligible:false,reason:'补齐开票主体后才可签发发票。'};return order.invoiceEligibility||{eligible:order.invoiceEligible===true,reason:order.reviewReason||'先查看订单'};}
 function orderHeading(){return `<thead><tr>${['订单','订单日期','客户','付款状态','金额','发票','操作'].map(label=>`<th>${t(label)}</th>`).join('')}</tr></thead>`;}
 function orderList(ctx){
-  const needle=search.trim().toLowerCase();
-  const filtered=orders(ctx).filter(order=>{
-    if(needle&&![order.name,order.id,order.customer?.name,order.customer?.email].filter(Boolean).some(v=>String(v).toLowerCase().includes(needle)))return false;
-    const state=eligibility(ctx,order);
-    return filter==='all'||filter==='ready'&&state.eligible||filter==='invoiced'&&Boolean(order.invoice)||filter==='review'&&!order.invoice&&!state.eligible;
-  });
-  const maxPage=Math.max(1,Math.ceil(filtered.length/PAGE_SIZE));page=Math.max(1,Math.min(page,maxPage));
-  const visible=filtered.slice((page-1)*PAGE_SIZE,page*PAGE_SIZE);
+  const state=workspaceState(ctx),remote=serverOrders(ctx),needle=state.search.trim().toLowerCase();
+  let visible,total,maxPage;
+  if(remote){
+    serverState(ctx);const result=state.resultKey===queryKey(state)?state.result:null;
+    visible=result?.orders||[];total=result?.total||0;maxPage=result?.pageCount||1;
+  }else{
+    const filtered=orders(ctx).filter(order=>{
+      if(needle&&![order.name,order.id,order.customer?.name,order.customer?.email].filter(Boolean).some(v=>String(v).toLowerCase().includes(needle)))return false;
+      const status=eligibility(ctx,order);
+      return state.filter==='all'||state.filter==='ready'&&status.eligible||state.filter==='invoiced'&&Boolean(order.invoice)||state.filter==='review'&&!order.invoice&&!status.eligible;
+    });
+    total=filtered.length;maxPage=Math.max(1,Math.ceil(total/PAGE_SIZE));state.page=Math.max(1,Math.min(state.page,maxPage));visible=filtered.slice((state.page-1)*PAGE_SIZE,state.page*PAGE_SIZE);
+  }
   const rows=visible.length?visible.map(order=>{
     const state=eligibility(ctx,order),payment=String(order.financialStatus||'').toLowerCase();
     const invoice=order.invoice;
     return `<tr><td><strong>${esc(order.name||order.id)}</strong></td><td>${esc(date(order.createdAt||order.issuedAt))}</td><td>${esc(order.customer?.name||t('客户资料未提供'))}${order.customer?.email?`<small class="invoice-cell-detail">${esc(order.customer.email)}</small>`:''}</td><td><span class="badge badge-${payment==='paid'?'success':'neutral'}">${esc(t(caption(payment)))}</span></td><td>${esc(money(order.totalMinor,order.currency||ctx.runtime.currentStore?.currency||'EUR'))}</td><td>${invoice?`<strong>${esc(invoice.number)}</strong>`:t('尚未开票')}</td><td>${invoice?`<div class="row-actions invoice-row-actions">${button(`download:${invoice.id}`,'下载 PDF')}${button(`regenerate:${invoice.id}`,'重新生成',!sellerReady(ctx)||records(ctx).connection?.connected!==true)}</div>`:button(`issue-order:${order.id}`,'从订单生成发票',!state.eligible,true)}${!invoice&&state.reason?`<small class="invoice-cell-detail invoice-review-reason" title="${esc(state.reason)}">${esc(reasonText(state.reason))}</small>`:''}</td></tr>`;
-  }).join(''):`<tr><td colspan="7"><div class="empty-state">${t(orders(ctx).length?'没有符合筛选条件的订单。':'尚无已导入订单。刷新 Shopify 订单后即可从订单开票。')}</div></td></tr>`;
-  return `<div class="table-wrap"><table class="data-table">${orderHeading()}<tbody>${rows}</tbody></table></div><div class="invoice-pagination"><span>${t('第 {from}–{to} 条，共 {count} 条',{from:filtered.length?(page-1)*PAGE_SIZE+1:0,to:Math.min(page*PAGE_SIZE,filtered.length),count:filtered.length})}</span><div>${button('previous-page','上一页',page<=1)}${button('next-page','下一页',page>=maxPage)}</div></div>`;
+  }).join(''):`<tr><td colspan="7"><div class="empty-state">${state.loading?t('正在读取 Shopify 订单…'):state.error?`${t('订单列表读取失败，请重试。')} ${button('reload-orders','重试读取订单')}`:t(orderCount(ctx)?'没有符合筛选条件的订单。':'尚无已导入订单。刷新 Shopify 订单后即可从订单开票。')}</div></td></tr>`;
+  const waiting=remote&&(state.loading||state.resultKey!==queryKey(state));
+  return `<div class="table-wrap"><table class="data-table" ${state.loading?'aria-busy="true"':''}>${orderHeading()}<tbody>${rows}</tbody></table></div><div class="invoice-pagination"><span role="status">${state.loading?t('正在读取 Shopify 订单…'):t('第 {from}–{to} 条，共 {count} 条',{from:total?(state.page-1)*PAGE_SIZE+1:0,to:Math.min(state.page*PAGE_SIZE,total),count:total})}</span><div>${button('previous-page','上一页',waiting||state.page<=1)}${button('next-page','下一页',waiting||state.page>=maxPage)}</div></div>`;
 }
 function ordersView(ctx){
-  const sync=syncState(ctx),pending=syncPending(ctx),connected=records(ctx).connection?.connected===true;
-  return `<section class="card invoice-orders"><div class="invoice-orders-toolbar"><div class="invoice-order-filters"><label class="search-field">${ctx.icon('search',16)}<input name="orderSearch" type="search" placeholder="${t('搜索订单或客户')}" aria-label="${t('搜索订单或客户')}" value="${esc(search)}"></label><label class="sr-only" for="invoice-order-filter">${t('订单筛选')}</label><select id="invoice-order-filter" class="select" aria-label="${t('订单筛选')}">${[['all','全部订单'],['ready','可以开票'],['invoiced','已开票'],['review','需要检查']].map(([value,label])=>`<option value="${value}" ${value===filter?'selected':''}>${t(label)}</option>`).join('')}</select></div>${button('sync-orders',pending?'刷新导入状态':'刷新 Shopify 订单',!connected)}</div><div class="invoice-import-status" role="status"><strong>${pending?t('正在导入订单，尚未签发任何发票。'):sync.error?t('订单导入遇到问题，请重新刷新或查看后台任务。'):sync.at?t('最近订单导入：{time}',{time:esc(date(sync.at))}):t(connected?'尚未同步':'请先连接 Shopify，再读取现有订单。')}</strong><span>${t('可读取最近 {days} 天内 Shopify 向此应用开放的订单。',{days:sync.windowDays||60})}</span></div><p class="invoice-source-note">${t('订单金额、商品和税额以 Shopify 完整记录为准，不在这里手动覆盖。')}</p><div id="invoice-order-list">${orderList(ctx)}</div></section>`;
+  const state=workspaceState(ctx),pending=syncPending(ctx),connected=records(ctx).connection?.connected===true;
+  return `<section class="card invoice-orders"><div class="invoice-orders-toolbar"><div class="invoice-order-filters"><label class="search-field">${ctx.icon('search',16)}<input name="orderSearch" type="search" placeholder="${t('搜索订单或客户')}" aria-label="${t('搜索订单或客户')}" value="${esc(state.search)}"></label><label class="sr-only" for="invoice-order-filter">${t('订单筛选')}</label><select id="invoice-order-filter" class="select" aria-label="${t('订单筛选')}">${[['all','全部订单'],['ready','可以开票'],['invoiced','已开票'],['review','需要检查']].map(([value,label])=>`<option value="${value}" ${value===state.filter?'selected':''}>${t(label)}</option>`).join('')}</select></div>${button('sync-orders',pending?'刷新导入状态':'刷新 Shopify 订单',!connected||state.access?.allOrders===false&&!pending)}</div><div class="invoice-import-status" role="status">${importStatus(ctx)}</div><p class="invoice-source-note">${t('订单金额、商品和税额以 Shopify 完整记录为准，不在这里手动覆盖。')}</p><div id="invoice-order-list">${orderList(ctx)}</div></section>`;
 }
 function documentsView(ctx){
   const delivery=ownSettings(ctx).delivery,ready=channelState(ctx,'documents',delivery.channel).ready;
@@ -218,9 +298,8 @@ function documentsView(ctx){
 }
 
 export function renderInvoiceWorkspace(ctx){
-  if(activeStore!==ctx.store){activeStore=ctx.store;view='orders';search='';filter='all';page=1;}
-  const settings=ownSettings(ctx),ready=sellerReady(ctx);
-  return `<div id="invoice-workspace" data-store="${esc(ctx.store)}"><div class="page-heading"><div><h1>${t('发票与单据')}</h1><p class="page-description">${t('优先从 Shopify 订单开票，也可按需手动创建发票。')}</p></div><div class="page-actions">${button('view:orders','从 Shopify 订单开票',false,true)}${button('manual-invoice','手动创建发票',!ready)}<button class="button" data-production="new-quote">${t('新建报价单')}</button><button class="button" data-production="settings-section:invoices">${t('模板与渠道设置')}</button></div></div>${!ready?`<section class="invoice-seller-required" role="status"><div><strong>${t('补齐开票主体后才可签发发票。')}</strong><p>${t('需要公司名称、完整地址和国家代码。')}</p></div><div class="row-actions">${button('import-seller','从 Shopify 获取开票信息',records(ctx).connection?.connected!==true)}${button('seller-settings','补齐开票主体')}</div></section>`:''}<section class="card invoice-automation"><label class="inline-check"><input type="checkbox" data-invoice-automatic ${settings.automaticInvoices?'checked':''} ${ready||settings.automaticInvoices?'':'disabled'}><strong>${t('自动为新付款订单开票')}</strong></label><p>${t('此开关仅处理之后收到的新付款订单，不会批量签发历史订单。邮件发送由独立渠道设置控制。')}</p></section><div class="invoice-view-tabs" role="tablist" aria-label="${t('发票与单据')}"><button type="button" id="invoice-tab-orders" role="tab" aria-controls="invoice-panel" tabindex="${view==='orders'?0:-1}" aria-selected="${view==='orders'}" data-invoice-action="view:orders">${t('Shopify 订单')} <span>${orders(ctx).length}</span></button><button type="button" id="invoice-tab-documents" role="tab" aria-controls="invoice-panel" tabindex="${view==='documents'?0:-1}" aria-selected="${view==='documents'}" data-invoice-action="view:documents">${t('已生成的单据')} <span>${documents(ctx).length}</span></button></div><section id="invoice-panel" role="tabpanel" aria-labelledby="invoice-tab-${view}">${view==='orders'?ordersView(ctx):documentsView(ctx)}</section></div>`;
+  const {view}=workspaceState(ctx),settings=ownSettings(ctx),ready=sellerReady(ctx);
+  return `<div id="invoice-workspace" data-store="${esc(ctx.store)}"><div class="page-heading"><div><h1>${t('发票与单据')}</h1><p class="page-description">${t('优先从 Shopify 订单开票，也可按需手动创建发票。')}</p></div><div class="page-actions">${button('view:orders','从 Shopify 订单开票',false,true)}${button('manual-invoice','手动创建发票',!ready)}<button class="button" data-production="new-quote">${t('新建报价单')}</button><button class="button" data-production="settings-section:invoices">${t('模板与渠道设置')}</button></div></div>${!ready?`<section class="invoice-seller-required" role="status"><div><strong>${t('补齐开票主体后才可签发发票。')}</strong><p>${t('需要公司名称、完整地址和国家代码。')}</p></div><div class="row-actions">${button('import-seller','从 Shopify 获取开票信息',records(ctx).connection?.connected!==true)}${button('seller-settings','补齐开票主体')}</div></section>`:''}<section class="card invoice-automation"><label class="inline-check"><input type="checkbox" data-invoice-automatic ${settings.automaticInvoices?'checked':''} ${ready||settings.automaticInvoices?'':'disabled'}><strong>${t('自动为新付款订单开票')}</strong></label><p>${t('此开关仅处理之后收到的新付款订单，不会批量签发历史订单。邮件发送由独立渠道设置控制。')}</p></section><div class="invoice-view-tabs" role="tablist" aria-label="${t('发票与单据')}"><button type="button" id="invoice-tab-orders" role="tab" aria-controls="invoice-panel" tabindex="${view==='orders'?0:-1}" aria-selected="${view==='orders'}" data-invoice-action="view:orders">${t('Shopify 订单')} <span>${orderCount(ctx)}</span></button><button type="button" id="invoice-tab-documents" role="tab" aria-controls="invoice-panel" tabindex="${view==='documents'?0:-1}" aria-selected="${view==='documents'}" data-invoice-action="view:documents">${t('已生成的单据')} <span>${documents(ctx).length}</span></button></div><section id="invoice-panel" role="tabpanel" aria-labelledby="invoice-tab-${view}">${view==='orders'?ordersView(ctx):documentsView(ctx)}</section></div>`;
 }
 
 function fail(ctx,error){if(!error.notified)ctx.toast(translateError(error.message)||t('操作失败，请重试'));}
@@ -229,16 +308,12 @@ function stillVisible(ctx){return document.querySelector('#invoice-workspace')?.
 function beginPolling(ctx){
   clearTimeout(pollTimer);
   if(!syncPending(ctx)){pollCounts.delete(ctx.store);return;}
-  if((pollCounts.get(ctx.store)||0)>=40)return;
+  if(syncState(ctx).scope!=='all'&&(pollCounts.get(ctx.store)||0)>=40)return;
   pollTimer=setTimeout(async()=>{if(!stillVisible(ctx))return;pollCounts.set(ctx.store,(pollCounts.get(ctx.store)||0)+1);try{
     await ctx.runtime.hydrate(ctx.store);if(!stillVisible(ctx))return;
-    const list=document.querySelector('#invoice-order-list');if(list){list.innerHTML=orderList(ctx);bindList(ctx);}
-    document.querySelectorAll('[data-invoice-action="view:orders"] span').forEach(count=>count.textContent=String(orders(ctx).length));
-    const status=document.querySelector('.invoice-import-status strong'),state=syncState(ctx);
-    if(status)status.textContent=syncPending(ctx)?t('正在导入订单，尚未签发任何发票。'):state.error?t('订单导入遇到问题，请重新刷新或查看后台任务。'):state.at?t('最近订单导入：{time}',{time:date(state.at)}):t('尚未同步');
-    const refreshButton=document.querySelector('[data-invoice-action="sync-orders"]');if(refreshButton)refreshButton.textContent=t(syncPending(ctx)?'刷新导入状态':'刷新 Shopify 订单');
+    if(serverOrders(ctx))await loadOrderPage(ctx,{force:true});else updateOrderList(ctx);
     beginPolling(ctx);
-  }catch(error){fail(ctx,error);}},2200);
+  }catch(error){fail(ctx,error);}},syncState(ctx).scope==='all'?5000:2200);
 }
 async function syncOrders(ctx,automatic=false){
   if(requesting.has(ctx.store))return;
@@ -325,7 +400,7 @@ function manualInvoice(ctx){
     if(!form.reportValidity())return false;
     const payload=manualPayload(ctx,form);
     const result=await ctx.api(`${endpoint(ctx)}/invoices/manual`,{method:'POST',headers:{'Idempotency-Key':idempotencyKey},body:payload});
-    view='documents';await refresh(ctx);ctx.toast(t('发票已签发：{number}',{number:result.document?.snapshot?.number||result.document?.number||''}));
+    workspaceState(ctx).view='documents';await refresh(ctx);ctx.toast(t('发票已签发：{number}',{number:result.document?.snapshot?.number||result.document?.number||''}));
   });
   const form=document.querySelector('#manual-invoice-form'),save=document.querySelector('#modal-save');if(save)save.textContent=t('签发发票');
   const update=()=>{const target=form.querySelector('#manual-invoice-total');try{const payload=manualPayload(ctx,form),net=payload.lineItems.reduce((sum,line)=>sum+line.unitPriceMinor*line.quantity,0),tax=payload.lineItems.reduce((sum,line)=>sum+line.taxMinor,0);target.innerHTML=`<div><span>${t('未税金额')}</span><strong>${esc(money(net,payload.currency))}</strong></div><div><span>${t('税额')}</span><strong>${esc(money(tax,payload.currency))}</strong></div><div><span>${t('含税总额')}</span><strong>${esc(money(net+tax,payload.currency))}</strong></div>`;}catch{target.textContent=t('请完成商品金额和税额，核对总额后签发。');}};
@@ -339,26 +414,33 @@ function bindList(ctx){document.querySelectorAll('#invoice-workspace [data-invoi
   const [action,...parts]=element.dataset.invoiceAction.split(':'),id=parts.join(':');
   element.disabled=true;
   try{
-    if(action==='view'){view=id;ctx.navigate('documents');return;}
+    if(action==='view'){workspaceState(ctx).view=id;ctx.navigate('documents');return;}
     if(action==='seller-settings'){openSettingsSection(ctx,'store');return;}
     if(action==='import-seller'){await ctx.api(`${endpoint(ctx)}/invoices/seller/import`,{method:'POST',body:{}});await refresh(ctx);ctx.toast(t('已从店铺资料补齐开票信息，请核对 VAT 注册号。'));return;}
     if(action==='manual-invoice'){manualInvoice(ctx);return;}
     if(action==='sync-orders'){await syncOrders(ctx);return;}
+    if(action==='check-order-access'){await loadOrderAccess(ctx,{force:true});return;}
+    if(action==='reload-orders'){await loadOrderPage(ctx,{force:true});return;}
     if(action==='issue-order'){await orderInvoice(ctx,id);return;}
     if(action==='download'){await download(ctx,id);return;}
     if(action==='regenerate'){await regenerateInvoice(ctx,id);return;}
-    if(action==='previous-page'||action==='next-page'){page+=action==='next-page'?1:-1;document.querySelector('#invoice-order-list').innerHTML=orderList(ctx);bindList(ctx);}
+    if(action==='previous-page'||action==='next-page'){const state=workspaceState(ctx);state.page+=action==='next-page'?1:-1;if(serverOrders(ctx))await loadOrderPage(ctx);else updateOrderList(ctx);}
   }catch(error){fail(ctx,error);}finally{if(element.isConnected)element.disabled=false;}
 });});}
 
 export function bindInvoiceWorkspace(ctx){
   bindList(ctx);
   bindPagination(document.querySelector('#invoice-workspace'),ctx.store,()=>ctx.rerender?ctx.rerender():ctx.navigate('documents'));
-  document.querySelectorAll('.invoice-view-tabs [role="tab"]').forEach(tab=>tab.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();view=event.key==='Home'?'orders':event.key==='End'?'documents':view==='orders'?'documents':'orders';ctx.navigate('documents');document.querySelector(`#invoice-tab-${view}`)?.focus();});
-  document.querySelector('[name="orderSearch"]')?.addEventListener('input',event=>{search=event.currentTarget.value;page=1;document.querySelector('#invoice-order-list').innerHTML=orderList(ctx);bindList(ctx);});
-  document.querySelector('#invoice-order-filter')?.addEventListener('change',event=>{filter=event.currentTarget.value;page=1;document.querySelector('#invoice-order-list').innerHTML=orderList(ctx);bindList(ctx);});
+  const state=workspaceState(ctx);
+  document.querySelectorAll('.invoice-view-tabs [role="tab"]').forEach(tab=>tab.onkeydown=event=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(event.key))return;event.preventDefault();state.view=event.key==='Home'?'orders':event.key==='End'?'documents':state.view==='orders'?'documents':'orders';ctx.navigate('documents');document.querySelector(`#invoice-tab-${state.view}`)?.focus();});
+  document.querySelector('[name="orderSearch"]')?.addEventListener('input',event=>{
+    state.search=event.currentTarget.value;state.page=1;clearTimeout(state.searchTimer);
+    if(serverOrders(ctx)){state.request++;state.loading=false;updateOrderList(ctx);state.searchTimer=setTimeout(()=>{if(stillVisible(ctx)&&state.view==='orders')loadOrderPage(ctx);},250);}else updateOrderList(ctx);
+  });
+  document.querySelector('#invoice-order-filter')?.addEventListener('change',event=>{state.filter=event.currentTarget.value;state.page=1;clearTimeout(state.searchTimer);if(serverOrders(ctx))loadOrderPage(ctx);else updateOrderList(ctx);});
   document.querySelector('[data-invoice-automatic]')?.addEventListener('change',async event=>{const control=event.currentTarget,previous=ownSettings(ctx);control.disabled=true;try{if(control.checked&&!sellerReady(ctx)){control.checked=false;openSettingsSection(ctx,'store');return;}const settings={...previous,automaticInvoices:control.checked},key=`commerce-documents-${ctx.store}`,stored=ctx.read(key,{settings:{}});ctx.persist(key,{...stored,settings});await ctx.flush();ctx.toast(t(settings.automaticInvoices?'自动开票已开启':'自动开票已暂停'));}catch(error){control.checked=previous.automaticInvoices===true;fail(ctx,error);}finally{if(control.isConnected)control.disabled=!sellerReady(ctx)&&!control.checked;}});
   beginPolling(ctx);
   const sync=syncState(ctx);
-  if(view==='orders'&&records(ctx).connection?.connected===true&&!orders(ctx).length&&!sync.attempted&&!sync.pending&&!requested.has(ctx.store))syncOrders(ctx,true).catch(error=>fail(ctx,error));
+  if(state.view==='orders'&&serverOrders(ctx)){loadOrderPage(ctx);loadOrderAccess(ctx);}
+  if(state.view==='orders'&&!serverOrders(ctx)&&records(ctx).connection?.connected===true&&!orders(ctx).length&&!sync.attempted&&!sync.pending&&!requested.has(ctx.store))syncOrders(ctx,true).catch(error=>fail(ctx,error));
 }

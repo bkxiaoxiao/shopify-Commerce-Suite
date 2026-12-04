@@ -62,7 +62,7 @@ export class ShopifyService {
     return {connected:true,jobId};
   }
   async callback(req,url){const shop=url.searchParams.get('shop'),s=this.findShop(shop);if(!s)fail(403,'Shop not allowed');const credential=this.credentials(shop);if(!verifyOAuthHmac(url.searchParams,credential.apiSecret))fail(401,'OAuth signature invalid');const timestamp=Number(url.searchParams.get('timestamp'));if(!timestamp||Math.abs(Date.now()/1000-timestamp)>600)fail(401,'OAuth callback expired');const cookie=verifyToken(cookies(req).cs_oauth,this.config.authSecret),state=url.searchParams.get('state');if(cookie.storeId!==s.id||!safeEqual(cookie.state,state)||!await this.store.consumeNonce(createHash('sha256').update(state).digest('hex'),s.id))fail(401,'OAuth state invalid');const code=url.searchParams.get('code');if(!code)fail(400,'Missing authorization code');const token=await this.tokenRequest(shop,{code,expiring:1});const prior=await this.store.installation(s.id);await this.store.saveInstallation(s.id,seal(token,this.config.encryptionKey),prior?.carrier_token||randomBytes(32).toString('base64url'));await this.store.audit(s.id,'shopify.connected');await this.store.enqueue(s.id,'sync',{resource:'products'},`initial-sync:${s.id}:${Date.now()}`);return s;}
-  async accessToken(storeId){if(this.config.mode==='demo')fail(412,'演示模式不会调用真实 Shopify');const s=this.config.stores.find(s=>s.id===storeId);if(!s)fail(404,'Store not found');return this.store.transaction(async client=>{const row=(await client.query('SELECT * FROM installations WHERE shop_id=$1 FOR UPDATE',[storeId])).rows[0];if(!row?.active||!row.token_cipher)fail(412,'请先完成 Shopify 店铺授权');const token=unseal(row.token_cipher,this.config.encryptionKey);if(token.expiresAt>Date.now()+60000)return token.access_token;let refreshed;if(token.strategy==='client_credentials'){refreshed=await this.tokenRequest(s.domain,{grant_type:'client_credentials'});this.verifyGrantedScopes(refreshed.scope);}else{if(!token.refresh_token||token.refreshExpiresAt<Date.now())fail(412,'Shopify 授权已到期，请重新连接');refreshed=await this.tokenRequest(s.domain,{grant_type:'refresh_token',refresh_token:token.refresh_token});}await client.query('UPDATE installations SET token_cipher=$2,updated_at=now() WHERE shop_id=$1',[storeId,seal(refreshed,this.config.encryptionKey)]);return refreshed.access_token;});}
+  async accessToken(storeId,{refreshClientCredentials=false,refreshMissingScopes=[]}={}){if(this.config.mode==='demo')fail(412,'演示模式不会调用真实 Shopify');const s=this.config.stores.find(s=>s.id===storeId);if(!s)fail(404,'Store not found');return this.store.transaction(async client=>{const row=(await client.query('SELECT * FROM installations WHERE shop_id=$1 FOR UPDATE',[storeId])).rows[0];if(!row?.active||!row.token_cipher)fail(412,'请先完成 Shopify 店铺授权');const token=unseal(row.token_cipher,this.config.encryptionKey);if(token.expiresAt>Date.now()+60000&&(!refreshClientCredentials||token.strategy!=='client_credentials'||refreshMissingScopes.length>0&&refreshMissingScopes.every(scope=>String(token.scope||'').split(',').map(value=>value.trim()).includes(scope))))return token.access_token;let refreshed;if(token.strategy==='client_credentials'){refreshed=await this.tokenRequest(s.domain,{grant_type:'client_credentials'});this.verifyGrantedScopes(refreshed.scope);}else{if(!token.refresh_token||token.refreshExpiresAt<Date.now())fail(412,'Shopify 授权已到期，请重新连接');refreshed=await this.tokenRequest(s.domain,{grant_type:'refresh_token',refresh_token:token.refresh_token});}await client.query('UPDATE installations SET token_cipher=$2,updated_at=now() WHERE shop_id=$1',[storeId,seal(refreshed,this.config.encryptionKey)]);return refreshed.access_token;});}
   async graphql(storeId,query,variables={}){const s=this.config.stores.find(x=>x.id===storeId);const token=await this.accessToken(storeId);for(let attempt=0;attempt<3;attempt++){const response=await this.fetch(`https://${s.domain}/admin/api/${this.config.shopifyApiVersion}/graphql.json`,{method:'POST',headers:{'Content-Type':'application/json','X-Shopify-Access-Token':token},body:JSON.stringify({query,variables}),signal:AbortSignal.timeout(20000)});if(response.status===429&&attempt<2){await new Promise(r=>setTimeout(r,Math.min(5000,1000*Number(response.headers.get('retry-after')||1))));continue;}if(!response.ok)fail(response.status===401?412:502,'Shopify API 请求失败');const payload=await response.json();if(payload.errors?.length)fail(502,`Shopify API: ${String(payload.errors[0].message).slice(0,180)}`);const mutation=Object.values(payload.data||{}).find(v=>v?.userErrors?.length);if(mutation)fail(422,mutation.userErrors.map(x=>x.message).join('; ').slice(0,200));return payload.data;}fail(503,'Shopify 暂时限流');}
   async flowTriggerReceive(storeId,handle,payload){
     // Flow does not expose an idempotency key. Unlike read queries, this
@@ -112,30 +112,57 @@ export class ShopifyService {
     const company=clean(address?.company,250),storeName=clean(shop.name,250);
     return {source:'shopify',usedStoreName:!company&&!!storeName,seller:{name:company||storeName,address:address?[address.address1,address.address2,[address.zip,address.city].filter(Boolean).join(' '),address.province,address.country].filter(Boolean).map(value=>clean(value)):[],countryCode:clean(address?.countryCodeV2,2).toUpperCase(),email:clean(shop.contactEmail,254),vatNumber:''}};
   }
+  async orderReadAccess(storeId){
+    const inspect=async()=>{
+      const data=await this.graphql(storeId,'query CommerceSuiteOrderReadAccess{currentAppInstallation{id accessScopes{handle}}}'),installation=data?.currentAppInstallation;
+      if(!installation?.id||!Array.isArray(installation.accessScopes)||installation.accessScopes.some(value=>typeof value?.handle!=='string'))fail(502,'Shopify installation order permissions could not be verified');
+      const scopes=[...new Set(installation.accessScopes.map(value=>value.handle))];
+      return {allOrders:scopes.includes('read_all_orders')&&(scopes.includes('read_orders')||scopes.includes('write_orders')),scopes};
+    };
+    const access=await inspect();
+    if(!this.config.shopifyScopes?.split(',').map(value=>value.trim()).includes('read_all_orders'))return access;
+    // Existing organization tokens can retain yesterday's scopes until their
+    // 24-hour expiry. Reacquire only that grant; never reconnect or queue syncs.
+    try{await this.accessToken(storeId,{refreshClientCredentials:true,refreshMissingScopes:['read_all_orders']});}
+    catch(error){if(error.status===412)return {...access,allOrders:false};throw error;}
+    return access.allOrders?access:inspect();
+  }
   async syncOrders(storeId,cursor=null,options={}){
     const {syncId,jobId,leaseToken}=options;
-    const since=new Date(options.since),until=new Date(options.until);
-    if(!/^[A-Za-z0-9_-]{1,100}$/.test(syncId||'')||!jobId||!leaseToken||!Number.isFinite(since.getTime())||!Number.isFinite(until.getTime())||since>until||until-since>60*86400000+1000||until.getTime()>Date.now()+60000||(cursor!==null&&(typeof cursor!=='string'||cursor.length>4096)))fail(400,'Invalid bounded Shopify order sync request');
+    const all=options.scope==='all',since=all?null:new Date(options.since),until=new Date(options.until),beforeId=options.beforeId??null,lastOrderId=options.lastOrderId??null,connectionCount=options.connectionCount??0;
+    const numericId=value=>value===null||typeof value==='string'&&/^[1-9]\d{0,30}$/.test(value);
+    if(!/^[A-Za-z0-9_-]{1,100}$/.test(syncId||'')||!jobId||!leaseToken||!Number.isFinite(until.getTime())||until.getTime()>Date.now()+60000||(all?(options.since!==null||!numericId(beforeId)||!numericId(lastOrderId)||cursor!==null&&lastOrderId===null||!Number.isSafeInteger(connectionCount)||connectionCount<0||connectionCount>=5000):(!Number.isFinite(since.getTime())||since>until||until-since>60*86400000+1000))||(cursor!==null&&(typeof cursor!=='string'||cursor.length>4096)))fail(400,'Invalid bounded Shopify order sync request');
     const state=await this.store.get(storeId,'last-order-sync');
     if(!state||state.syncId!==syncId)return {orders:0,skipped:'obsolete_sync'};
-    if(state.since!==since.toISOString()||state.until!==until.toISOString())fail(409,'Shopify order sync window changed; restart the import');
-    const page=orderConnection((await this.graphql(storeId,`query CommerceSuiteOrders($after:String,$query:String!){orders(first:25,after:$after,sortKey:CREATED_AT,reverse:true,query:$query){nodes{${ORDER_SUMMARY_FIELDS}}${ORDER_PAGE_INFO}}}`,{after:cursor,query:`created_at:>='${since.toISOString()}' AND created_at:<='${until.toISOString()}'`})).orders);
+    if((all?state.scope!=='all'||state.since!==null:state.since!==since.toISOString())||state.until!==until.toISOString())fail(409,'Shopify order sync window changed; restart the import');
+    if(all&&cursor===null&&!(await this.orderReadAccess(storeId)).allOrders)fail(412,'Full order history requires the read_all_orders and read_orders permissions. Release the updated Shopify app permissions and reconnect this store.');
+    const query=all?`created_at:<='${until.toISOString()}'${beforeId?` AND id:<${beforeId}`:''}`:`created_at:>='${since.toISOString()}' AND created_at:<='${until.toISOString()}'`;
+    const page=orderConnection((await this.graphql(storeId,`query CommerceSuiteOrders($after:String,$query:String!){orders(first:25,after:$after,sortKey:${all?'ID':'CREATED_AT'},reverse:true,query:$query){nodes{${ORDER_SUMMARY_FIELDS}}${ORDER_PAGE_INFO}}}`,{after:cursor,query})).orders);
     if(page.pageInfo.hasNextPage&&(!page.pageInfo.endCursor||page.pageInfo.endCursor===cursor))fail(502,'Shopify order pagination did not advance');
+    if(all){
+      // Restart ID-bounded connections before Shopify's 25,000-object pagination
+      // ceiling. IDs are compared as BigInts so large Shopify IDs remain exact.
+      let prior=(lastOrderId??beforeId)===null?null:BigInt(lastOrderId??beforeId);
+      for(const node of page.nodes){const id=normalizeShopifyOrderId(node.id).split('/').at(-1),value=BigInt(id);if(prior!==null&&value>=prior)fail(502,'Shopify order ID pagination did not advance');if(!Number.isFinite(Date.parse(node.createdAt))||Date.parse(node.createdAt)>until.getTime())fail(502,'Shopify returned an order outside the import snapshot');prior=value;}
+      if(page.nodes.length>25||page.pageInfo.hasNextPage&&!page.nodes.length)fail(502,'Shopify returned an invalid continuing order page');
+    }
     const summaries=page.nodes.map(orderSummaryFromGraphql);
-    const nextCursor=page.pageInfo.hasNextPage?page.pageInfo.endCursor:null;
+    const hasMore=page.pageInfo.hasNextPage,reset=all&&hasMore&&connectionCount+summaries.length>=5000;
+    const nextCursor=hasMore&&!reset?page.pageInfo.endCursor:null,nextLastOrderId=summaries.at(-1)?.id.split('/').at(-1)??lastOrderId,nextBeforeId=reset?nextLastOrderId:beforeId,nextConnectionCount=reset?0:connectionCount+summaries.length;
     const result=await this.store.transaction(async client=>{
       const current=(await client.query("SELECT value FROM app_state WHERE shop_id=$1 AND key='last-order-sync' FOR UPDATE",[storeId])).rows[0]?.value;
       if(!current||current.syncId!==syncId)return {orders:0,skipped:'obsolete_sync'};
       const job=(await client.query("SELECT payload FROM jobs WHERE id=$1 AND shop_id=$2 AND lease_token=$3 AND status='running' FOR UPDATE",[jobId,storeId,leaseToken])).rows[0];
       if(!job)fail(409,'Order sync lease was lost before applying this page');
       if(job.payload.ordersPageApplied===true)return {orders:0,duplicate:true,complete:current.complete===true};
+      if(all&&((current.beforeId??null)!==beforeId||(current.lastOrderId??null)!==lastOrderId||(current.connectionCount??0)!==connectionCount||(current.cursor??null)!==cursor))fail(409,'Shopify order sync progress changed; retry the current page');
       for(const summary of summaries)await cacheOrderSummary(client,storeId,summary);
-      const next={...current,status:nextCursor?'running':'complete',complete:!nextCursor,updatedAt:new Date().toISOString(),cursor:nextCursor,count:(current.count||0)+summaries.length,reviewRequiredCount:(current.reviewRequiredCount||0)+summaries.filter(value=>!value.invoiceEligible).length};
+      const next={...current,status:hasMore?'running':'complete',complete:!hasMore,updatedAt:new Date().toISOString(),cursor:nextCursor,...(all?{beforeId:nextBeforeId,lastOrderId:nextLastOrderId,connectionCount:nextConnectionCount}:{}),count:(current.count||0)+summaries.length,reviewRequiredCount:(current.reviewRequiredCount||0)+summaries.filter(value=>!value.invoiceEligible).length};
       delete next.lastErrorCode;
       await client.query("UPDATE app_state SET value=$2,revision=revision+1,updated_at=now() WHERE shop_id=$1 AND key='last-order-sync'",[storeId,JSON.stringify(next)]);
       await client.query("UPDATE jobs SET payload=payload || jsonb_build_object('ordersPageApplied',true) WHERE id=$1 AND lease_token=$2",[jobId,leaseToken]);
-      if(nextCursor)await this.store.enqueue(storeId,'sync',{resource:'orders',cursor:nextCursor,since:since.toISOString(),until:until.toISOString(),syncId},`orders:${storeId}:${syncId}:${createHash('sha256').update(nextCursor).digest('hex').slice(0,24)}`,client);
-      return {orders:summaries.length,complete:!nextCursor};
+      if(hasMore)await this.store.enqueue(storeId,'sync',{resource:'orders',cursor:nextCursor,since:all?null:since.toISOString(),until:until.toISOString(),syncId,...(all?{scope:'all',beforeId:nextBeforeId,lastOrderId:nextLastOrderId,connectionCount:nextConnectionCount}:{})},`orders:${storeId}:${syncId}:${createHash('sha256').update(all?JSON.stringify([nextBeforeId,nextCursor]):nextCursor).digest('hex').slice(0,24)}`,client);
+      return {orders:summaries.length,complete:!hasMore};
     });
     if(!result.skipped&&!result.duplicate)await this.store.audit(storeId,'orders.synced',{syncId,count:result.orders,complete:result.complete});
     return result;

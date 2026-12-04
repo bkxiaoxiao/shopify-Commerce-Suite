@@ -9,7 +9,7 @@ embedded = true
 automatically_update_urls_on_dev = false
 
 [access_scopes]
-scopes = "read_products,read_inventory,read_locations,read_orders,write_shipping,write_discounts,write_app_proxy"
+scopes = "read_products,read_inventory,read_locations,read_orders,read_all_orders,write_shipping,write_discounts,write_app_proxy"
 
 [auth]
 redirect_urls = ["https://REPLACE_APP_HOST/auth/callback"]
